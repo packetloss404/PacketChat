@@ -32,6 +32,12 @@ test("literal loopback, private and mapped addresses are refused before any requ
     "http://10.0.0.1/",
     "http://169.254.169.254/latest/meta-data/",
     "http://[::ffff:127.0.0.1]/",
+    "http://[::127.0.0.1]/",
+    "http://[64:ff9b::a00:1]/",
+    "http://[2002:a00:1::1]/",
+    "http://[2001:0:4136:e378::1]/",
+    "http://[fec0::1]/",
+    "http://[febf::1]/",
     `http://localhost:${port}/`
   ]) {
     await assert.rejects(publicOnlyFetch(url), PublicOnlyFetchError, url);

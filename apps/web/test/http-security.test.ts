@@ -82,6 +82,18 @@ test("requestIp cannot be steered by a client-supplied X-Forwarded-For prefix", 
   assert.equal(requestIp(forged), "198.51.100.7");
   assert.equal(requestIp(another), "198.51.100.7", "rotating the forged prefix must not change the rate-limit key");
 
+  // Ports appended by some proxies are dropped, so they cannot split buckets.
+  const withPort = new Request("http://packetchat.test", { headers: { "x-forwarded-for": "1.2.3.4, 198.51.100.7:50123" } });
+  assert.equal(requestIp(withPort), "198.51.100.7");
+  const v6WithPort = new Request("http://packetchat.test", { headers: { "x-forwarded-for": "[2001:db8::7]:443" } });
+  assert.equal(requestIp(v6WithPort), "2001:db8::7");
+
+  // A non-address entry, or fewer entries than trusted proxies, is not trusted.
+  assert.equal(requestIp(new Request("http://packetchat.test", { headers: { "x-forwarded-for": "not-an-ip" } })), null);
+  process.env.APP_TRUSTED_PROXY_HOPS = "2";
+  assert.equal(requestIp(new Request("http://packetchat.test", { headers: { "x-forwarded-for": "198.51.100.7" } })), null);
+  process.env.APP_TRUSTED_PROXY_HOPS = "1";
+
   // No forwarded header falls back to X-Real-IP.
   const realIpOnly = new Request("http://packetchat.test", { headers: { "x-real-ip": "198.51.100.8" } });
   assert.equal(requestIp(realIpOnly), "198.51.100.8");

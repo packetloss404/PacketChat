@@ -81,6 +81,47 @@ export function getRedisCommandConnection(): IORedis {
   return commandConnection;
 }
 
+type ReadyEmitter = {
+  status: string;
+  on(event: "ready", listener: () => void): unknown;
+  off(event: "ready", listener: () => void): unknown;
+};
+
+/**
+ * Resolves once `connection` is ready, or rejects after `timeoutMs`.
+ *
+ * With the offline queue off, ioredis rejects any command sent before the
+ * connection reaches `ready` (at process start and during every reconnect)
+ * instead of holding it. Commands on the command connection therefore wait for
+ * readiness first, and the wait is bounded so an outage still fails fast.
+ */
+export function waitForRedisReady(connection: ReadyEmitter, timeoutMs: number): Promise<void> {
+  if (connection.status === "ready") return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onReady = () => {
+      clearTimeout(timer);
+      connection.off("ready", onReady);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      connection.off("ready", onReady);
+      reject(new Error(`Redis was not ready within ${timeoutMs}ms`));
+    }, timeoutMs);
+    connection.on("ready", onReady);
+  });
+}
+
+// The readiness probe and the worker's boot check can afford a longer wait
+// than a rate-limit check on a request path.
+const REDIS_CHECK_READY_TIMEOUT_MS = 5_000;
+const RATE_LIMIT_READY_TIMEOUT_MS = 1_500;
+
+async function readyCommandConnection(timeoutMs: number): Promise<IORedis> {
+  const connection = getRedisCommandConnection();
+  await waitForRedisReady(connection, timeoutMs);
+  return connection;
+}
+
 // Producers must never block a request path. Queues use the command connection
 // (no offline queue), but BullMQ still waits for that connection to become
 // ready before its first command, and that wait has no bound of its own while
@@ -134,7 +175,7 @@ export function createWorker<T>(name: string, handler: Processor<T>): Worker<T> 
 }
 
 export async function checkRedis(): Promise<void> {
-  await getRedisCommandConnection().ping();
+  await (await readyCommandConnection(REDIS_CHECK_READY_TIMEOUT_MS)).ping();
 }
 
 export async function checkRateLimit(input: RateLimitInput): Promise<RateLimitResult> {
@@ -146,7 +187,7 @@ export async function checkRateLimit(input: RateLimitInput): Promise<RateLimitRe
   if (algorithm === "fixed-window") {
     const windowId = Math.floor(nowMs / (windowSeconds * 1_000));
     const key = rateLimitKey(input.namespace, input.identifier, windowId);
-    const count = Number(await getRedisCommandConnection().eval(
+    const count = Number(await (await readyCommandConnection(RATE_LIMIT_READY_TIMEOUT_MS)).eval(
       `
         local count = redis.call("INCR", KEYS[1])
         if count == 1 then redis.call("EXPIRE", KEYS[1], tonumber(ARGV[1])) end
@@ -170,7 +211,7 @@ export async function checkRateLimit(input: RateLimitInput): Promise<RateLimitRe
   const key = rateLimitKey(input.namespace, input.identifier);
   const member = `${nowMs}:${randomUUID()}`;
   const windowMs = windowSeconds * 1_000;
-  const result = await getRedisCommandConnection().eval(
+  const result = await (await readyCommandConnection(RATE_LIMIT_READY_TIMEOUT_MS)).eval(
     `
       local key = KEYS[1]
       local now = tonumber(ARGV[1])

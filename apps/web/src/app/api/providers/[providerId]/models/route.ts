@@ -78,11 +78,18 @@ export async function POST(request: Request, context: { params: Promise<{ provid
     // lock keeps the enabled/disabled decisions consistent).
     await tx`select pg_advisory_xact_lock(hashtext(${`packetchat.provider-sync:${String(body.providerAccountId)}`}))`;
 
+    // Retire bindings the provider no longer reports. They are marked
+    // `retiredBySync` so the refresh that sees the model again turns it back
+    // on; a binding an admin disabled carries no marker and stays off. An empty
+    // listing retires nothing: it is far more likely a provider-side problem
+    // than every model disappearing, and acting on it would switch off every
+    // model at once.
     const discoveredModelIds = [...new Set(models.map((model) => model.id))];
     if (discoveredModelIds.length > 0) {
       await tx`
         update model_account_bindings mab
         set enabled = false,
+            provider_model_ref = coalesce(mab.provider_model_ref, '{}'::jsonb) || ${tx.json({ retiredBySync: true })},
             updated_at = now()
         where mab.provider_account_id = ${String(body.providerAccountId)}
           and mab.enabled = true
@@ -92,14 +99,6 @@ export async function POST(request: Request, context: { params: Promise<{ provid
             mab.provider_model_ref->>'model',
             mab.provider_model_ref->>'deployment'
           ) <> all(${discoveredModelIds})
-      `;
-    } else {
-      await tx`
-        update model_account_bindings
-        set enabled = false,
-            updated_at = now()
-        where provider_account_id = ${String(body.providerAccountId)}
-          and enabled = true
       `;
     }
 
@@ -122,13 +121,15 @@ export async function POST(request: Request, context: { params: Promise<{ provid
         limit 1
       `;
       if (bindingRows[0]) {
-        // Keep the binding's enabled flag. An admin who disabled this model
-        // (per-binding toggle) must not see a refresh quietly re-enable it; a
-        // model retired above and later reported again stays disabled until an
-        // admin turns it back on. The worker's sync follows the same rule.
+        // Keep the binding's enabled flag, except for a binding this route
+        // retired earlier because the provider stopped listing it: that one is
+        // turned back on now that the model is reported again. An admin who
+        // disabled the model (per-binding toggle) leaves no marker, so a
+        // refresh never re-enables it.
         await tx`
           update model_account_bindings
           set provider_model_ref = ${tx.json({ id: model.id, displayName: model.displayName } as JSONValue)},
+              enabled = case when provider_model_ref->>'retiredBySync' = 'true' then true else enabled end,
               updated_at = now()
           where id = ${bindingRows[0].id}
         `;

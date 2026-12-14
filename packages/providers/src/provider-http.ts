@@ -96,10 +96,18 @@ function isBlockedIpv6(address: string) {
   return (
     normalized === "::" ||
     normalized === "::1" ||
-    normalized.startsWith("fe80:") ||
+    // fe80::/10 link-local and the deprecated fec0::/10 site-local range.
+    /^fe[89a-f]/.test(normalized) ||
     normalized.startsWith("fc") ||
     normalized.startsWith("fd") ||
-    normalized.startsWith("ff")
+    normalized.startsWith("ff") ||
+    // Transition ranges that route to an embedded IPv4 address, so a private
+    // IPv4 target can hide behind them: NAT64 (64:ff9b::/96, 64:ff9b:1::/48),
+    // 6to4 (2002::/16) and Teredo (2001:0::/32).
+    normalized.startsWith("64:ff9b:") ||
+    normalized.startsWith("2002:") ||
+    normalized.startsWith("2001:0:") ||
+    normalized.startsWith("2001::")
   );
 }
 
@@ -110,7 +118,9 @@ function isBlockedIpv6(address: string) {
 function ipv4FromMappedIpv6(normalized: string): string | null {
   const dotted = normalized.match(/^(?:0:0:0:0:0:ffff:|::ffff:|::)(\d{1,3}(?:\.\d{1,3}){3})$/);
   if (dotted) return dotted[1] ?? null;
-  const hex = normalized.match(/^(?:0:0:0:0:0:ffff:|::ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  // `::` alone is the deprecated IPv4-compatible form; the URL parser rewrites
+  // `[::127.0.0.1]` to `::7f00:1`.
+  const hex = normalized.match(/^(?:0:0:0:0:0:ffff:|::ffff:|::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
   if (hex) {
     const high = Number.parseInt(hex[1]!, 16);
     const low = Number.parseInt(hex[2]!, 16);
@@ -305,6 +315,9 @@ let transportOverride: ((input: string, init: RequestInit) => Promise<Response>)
  * Production code never calls this.
  */
 export function setPublicOnlyFetchTransportForTests(transport: typeof transportOverride) {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("setPublicOnlyFetchTransportForTests is not available in production");
+  }
   transportOverride = transport;
 }
 

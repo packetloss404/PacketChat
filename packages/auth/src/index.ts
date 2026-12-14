@@ -77,7 +77,11 @@ let decoyHash: Promise<string> | undefined;
 
 /** A hash with the same parameters as real credentials, created once per process. */
 function timingDecoyHash(): Promise<string> {
-  decoyHash ??= hashPassword(randomBytes(32).toString("base64url"));
+  decoyHash ??= hashPassword(randomBytes(32).toString("base64url")).catch((error) => {
+    // Do not cache a failure: the next unknown-email login retries.
+    decoyHash = undefined;
+    throw error;
+  });
   return decoyHash;
 }
 

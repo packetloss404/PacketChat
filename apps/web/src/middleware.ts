@@ -29,7 +29,7 @@ export function middleware(request: NextRequest) {
 }
 
 function apiBodyLimit(request: NextRequest, pathname: string) {
-  if (pathname === "/api/files/upload" || !["POST", "PUT", "PATCH"].includes(request.method)) return NextResponse.next();
+  if (!["POST", "PUT", "PATCH"].includes(request.method)) return NextResponse.next();
   const length = Number(request.headers.get("content-length") ?? "0");
   if (Number.isFinite(length) && length > MAX_API_BODY_BYTES) {
     return NextResponse.json(
@@ -50,5 +50,9 @@ function isPublicPage(pathname: string) {
 }
 
 export const config = {
-  matcher: ["/api/:path*", "/((?!api|_next|favicon.ico|.*\\..*).*)"]
+  // The upload route is excluded from the matcher, not just skipped inside
+  // middleware: Next copies the body of every non-GET request middleware runs
+  // on, and that copy stops at 10 MiB (middlewareClientMaxBodySize), which
+  // truncated uploads above it. Uploads enforce their own limit.
+  matcher: ["/api/((?!files/upload).*)", "/((?!api|_next|favicon.ico|.*\\..*).*)"]
 };

@@ -52,6 +52,8 @@ export async function PATCH(
   const rows = await sql<{ enabled: boolean }[]>`
     update model_account_bindings
     set enabled = ${body.enabled},
+        -- An explicit admin choice replaces any automatic retirement.
+        provider_model_ref = coalesce(provider_model_ref, '{}'::jsonb) - 'retiredBySync',
         updated_at = now()
     where id = ${bindingId}
       and provider_account_id = ${accountId}

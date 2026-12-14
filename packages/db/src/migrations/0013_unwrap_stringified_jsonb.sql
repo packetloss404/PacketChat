@@ -134,3 +134,19 @@ update knowledge_chunks
 set metadata = pg_temp.packetchat_merge_concat(metadata)
 where jsonb_typeof(metadata) = 'array'
   and pg_temp.packetchat_merge_concat(metadata) is not null;
+
+-- Publishing built the manifest as `{ spec }` from a draft spec that was itself
+-- string-encoded, so after the top-level pass the manifest is an object whose
+-- `spec` key still holds a string. Runs copy the manifest into
+-- resolved_manifest. Decode that one nested key as well.
+update agent_versions
+set manifest = jsonb_set(manifest, '{spec}', pg_temp.packetchat_unwrap(manifest->'spec'))
+where jsonb_typeof(manifest) = 'object'
+  and jsonb_typeof(manifest->'spec') = 'string'
+  and pg_temp.packetchat_unwrap(manifest->'spec') is not null;
+
+update agent_runs
+set resolved_manifest = jsonb_set(resolved_manifest, '{spec}', pg_temp.packetchat_unwrap(resolved_manifest->'spec'))
+where jsonb_typeof(resolved_manifest) = 'object'
+  and jsonb_typeof(resolved_manifest->'spec') = 'string'
+  and pg_temp.packetchat_unwrap(resolved_manifest->'spec') is not null;

@@ -62,7 +62,7 @@ async function seedLegacyRows() {
   const doubleEncoded = JSON.stringify(JSON.stringify(spec));
   const [version] = await sql<{ id: string }[]>`
     insert into agent_versions (agent_id, owner_user_id, version_number, spec, manifest, content_hash)
-    values (${agent!.id}, ${userId}, 1, ${doubleEncoded}::jsonb, ${JSON.stringify({ tools: [] })}::jsonb, ${randomUUID()})
+    values (${agent!.id}, ${userId}, 1, ${doubleEncoded}::jsonb, ${JSON.stringify({ spec: JSON.stringify(spec) })}::jsonb, ${randomUUID()})
     returning id
   `;
   // `metadata || ${patch}` on a string produced an array of the string and the patch.
@@ -104,7 +104,7 @@ test("0013 unwraps stringified values and merges concatenated patches", skipWith
     select spec, manifest from agent_versions where id = ${seeded.versionId}
   `;
   assert.deepEqual(version!.spec, seeded.spec);
-  assert.deepEqual(version!.manifest, { tools: [] });
+  assert.deepEqual(version!.manifest, { spec: seeded.spec }, "the manifest's nested spec is decoded too");
 
   const [merged] = await sql<{ metadata: Record<string, unknown> }[]>`
     select metadata from attachments where id = ${seeded.attachmentId}

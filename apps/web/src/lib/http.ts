@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 
 export const csrfCookieName = "packetchat_csrf";
 const csrfHeaderName = "x-csrf-token";
@@ -26,13 +27,29 @@ export function jsonError(message: string, status = 400, details?: unknown) {
 export function requestIp(request: Request): string | null {
   if (!trustsProxy()) return null;
   const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) {
+  if (forwarded !== null) {
     const entries = forwarded.split(",").map((entry) => entry.trim()).filter(Boolean);
     const hops = trustedProxyHops();
-    const index = Math.max(0, entries.length - hops);
-    if (entries[index]) return entries[index];
+    // Fewer entries than trusted proxies means the request did not pass through
+    // all of them, so no entry can be trusted.
+    if (entries.length < hops) return null;
+    return clientAddress(entries[entries.length - hops]!);
   }
-  return request.headers.get("x-real-ip")?.trim() || null;
+  const realIp = request.headers.get("x-real-ip");
+  return realIp ? clientAddress(realIp.trim()) : null;
+}
+
+/**
+ * Normalises a forwarded address and rejects anything that is not an IP. Some
+ * proxies append `ip:port` or `[v6]:port`; the source port changes per
+ * connection, so keeping it would give every request its own rate-limit bucket.
+ */
+function clientAddress(entry: string): string | null {
+  let address = entry;
+  const bracketed = address.match(/^\[([^\]]+)\](?::\d+)?$/);
+  if (bracketed) address = bracketed[1]!;
+  else if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(address)) address = address.slice(0, address.lastIndexOf(":"));
+  return isIP(address) ? address : null;
 }
 
 function trustedProxyHops() {
