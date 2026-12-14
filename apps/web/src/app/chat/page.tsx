@@ -673,9 +673,9 @@ function ChatPage() {
             (binding) => binding.provider_account_id === defaultAccount.id && binding.model
           );
           setModel(defaultBinding?.model ?? "");
-        } else {
-          setStatus("No models configured yet.");
         }
+        // With no account the composer's setup notice already says so; a
+        // second status line under it repeated the same sentence.
       } catch (error) {
         if (!cancelled) setStatus(error instanceof Error ? error.message : String(error));
       } finally {
