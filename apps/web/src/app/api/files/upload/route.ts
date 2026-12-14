@@ -1,3 +1,4 @@
+import { isUuid } from "@packetchat/contracts";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
@@ -165,6 +166,7 @@ export async function POST(request: Request) {
   }
 
   if (typeof knowledgeBaseId !== "string" || !knowledgeBaseId) return jsonError("knowledgeBaseId is required", 400);
+  if (!isUuid(knowledgeBaseId)) return jsonError("Knowledge base not found", 404);
 
   const knowledgeBases = await sql<{ id: string }[]>`
     select id

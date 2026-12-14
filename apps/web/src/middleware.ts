@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { hasMalformedPathId } from "./lib/api-path-ids";
 
 const refreshCookieName = "packetchat_refresh";
 
@@ -29,6 +30,12 @@ export function middleware(request: NextRequest) {
 }
 
 function apiBodyLimit(request: NextRequest, pathname: string) {
+  if (hasMalformedPathId(pathname)) {
+    return NextResponse.json(
+      { error: { message: "Not found" } },
+      { status: 404, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } }
+    );
+  }
   if (!["POST", "PUT", "PATCH"].includes(request.method)) return NextResponse.next();
   const length = Number(request.headers.get("content-length") ?? "0");
   if (Number.isFinite(length) && length > MAX_API_BODY_BYTES) {
