@@ -1,5 +1,6 @@
 import type { NormalizedChatRequest, NormalizedMessage, NormalizedUsage, ProviderId } from "@packetchat/contracts";
 import { getSql } from "@packetchat/db";
+import type { JSONValue } from "postgres";
 
 type Price = {
   inputPerMillion: number;
@@ -129,7 +130,7 @@ export async function recordUsage(input: UsageRecordInput) {
       ${reasoningTokens},
       ${searchQueries},
       ${costUsd},
-      ${JSON.stringify({
+      ${sql.json({
         estimated,
         usageSource: providerUsage ? (estimated ? "provider_partial" : "provider") : "estimated",
         tokenSources,
@@ -141,7 +142,7 @@ export async function recordUsage(input: UsageRecordInput) {
         pricing: matchedPrice
           ? { provider: matchedPrice.provider, modelIncludes: matchedPrice.modelIncludes, ...matchedPrice.price }
           : { provider: input.provider, model: input.model, unknown: true }
-      })}::jsonb
+      } as JSONValue)}
     )
   `;
 }

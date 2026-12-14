@@ -12,9 +12,32 @@ export function jsonError(message: string, status = 400, details?: unknown) {
   return withSecurityHeaders(NextResponse.json({ error: { message, details } }, { status }));
 }
 
+/**
+ * The client address as seen by the trusted reverse proxy, or null when no
+ * proxy is trusted.
+ *
+ * Proxies append the address they received the request from to
+ * X-Forwarded-For, so everything to the left of the entries the trusted proxies
+ * added is whatever the client chose to send. Taking the first entry (the old
+ * behaviour) let a client pick a fresh value per request and get a fresh
+ * rate-limit bucket each time. `APP_TRUSTED_PROXY_HOPS` is the number of
+ * trusted proxies in front of PacketChat (1 for a single nginx/Caddy/Traefik).
+ */
 export function requestIp(request: Request): string | null {
-  if (trustsProxy()) return request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? request.headers.get("x-real-ip") ?? null;
-  return null;
+  if (!trustsProxy()) return null;
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const entries = forwarded.split(",").map((entry) => entry.trim()).filter(Boolean);
+    const hops = trustedProxyHops();
+    const index = Math.max(0, entries.length - hops);
+    if (entries[index]) return entries[index];
+  }
+  return request.headers.get("x-real-ip")?.trim() || null;
+}
+
+function trustedProxyHops() {
+  const value = Number.parseInt(String(process.env.APP_TRUSTED_PROXY_HOPS ?? "1"), 10);
+  return Number.isInteger(value) && value >= 1 ? Math.min(value, 10) : 1;
 }
 
 export function userAgent(request: Request): string | null {

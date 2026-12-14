@@ -18,6 +18,7 @@ import { jsonError } from "../../../lib/http";
 import { getEnabledModelBindingForRuntime, resolveProviderAccountOrJson } from "../../../lib/providers";
 import { chatRateLimit } from "../../../lib/rate-limit";
 import { recordUsage } from "../../../lib/usage";
+import type { JSONValue } from "postgres";
 
 type ChatSetup = {
   conversationId: string;
@@ -280,12 +281,12 @@ export async function POST(request: Request) {
             ${conversation.id},
             ${user.id},
             ${lastUserMessage.role},
-            ${JSON.stringify(lastUserMessage.content)}::jsonb,
-            ${JSON.stringify({
+            ${tx.json(lastUserMessage.content as JSONValue)},
+            ${tx.json({
               providerAccountId: body.providerAccountId,
               model: parsed.data.model,
               ...(attachmentIds.length > 0 ? { attachmentIds } : {})
-            })}::jsonb,
+            } as JSONValue)},
             ${newMessageParentId}
           )
         `;
@@ -307,7 +308,7 @@ export async function POST(request: Request) {
 
       const runs = await tx<{ id: string }[]>`
         insert into conversation_runs (conversation_id, owner_user_id, provider_account_id, model, status, request, started_at)
-        values (${conversation.id}, ${user.id}, ${String(body.providerAccountId)}, ${parsed.data.model}, 'running', ${JSON.stringify(toJsonValue(persistedRequest))}::jsonb, now())
+        values (${conversation.id}, ${user.id}, ${String(body.providerAccountId)}, ${parsed.data.model}, 'running', ${tx.json(toJsonValue(persistedRequest) as JSONValue)}, now())
         returning id
       `;
 
@@ -385,39 +386,60 @@ export async function POST(request: Request) {
         send({ type: "error", error: { code: "chat_failed", message: failedError, retryable: false } } satisfies StreamEvent);
       } finally {
         const activeLeafMessageId = assistantText ? setup.assistantMessageId : setup.userMessageId;
-        await sql.begin(async (tx) => {
-          if (assistantText) {
+        let persisted = true;
+        try {
+          await sql.begin(async (tx) => {
+            if (assistantText) {
+              await tx`
+                insert into messages (id, conversation_id, owner_user_id, role, content, metadata, parent_message_id)
+                values (
+                  ${setup.assistantMessageId},
+                  ${setup.conversationId},
+                  ${user.id},
+                  'assistant',
+                  ${tx.json([{ type: "text", text: assistantText }] as JSONValue)},
+                  ${tx.json({ conversationRunId: setup.runId, providerAccountId: body.providerAccountId, model: parsed.data.model } as JSONValue)},
+                  ${setup.userMessageId}
+                )
+              `;
+            }
+
             await tx`
-              insert into messages (id, conversation_id, owner_user_id, role, content, metadata, parent_message_id)
-              values (
-                ${setup.assistantMessageId},
-                ${setup.conversationId},
-                ${user.id},
-                'assistant',
-                ${JSON.stringify([{ type: "text", text: assistantText }])}::jsonb,
-                ${JSON.stringify({ conversationRunId: setup.runId, providerAccountId: body.providerAccountId, model: parsed.data.model })}::jsonb,
-                ${setup.userMessageId}
-              )
+              update conversation_runs
+              set status = ${failedError ? "failed" : "completed"},
+                  response = ${tx.json({ finishReason, content: assistantText } as JSONValue)},
+                  ended_at = now(),
+                  error_message = ${failedError}
+              where id = ${setup.runId} and owner_user_id = ${user.id}
             `;
-          }
 
-          await tx`
+            await tx`
+              update conversations
+              set active_leaf_message_id = ${activeLeafMessageId},
+                  updated_at = now()
+              where id = ${setup.conversationId} and owner_user_id = ${user.id}
+            `;
+          });
+        } catch (error) {
+          // The reply streamed but could not be saved (for example a brief
+          // database outage). Say so instead of throwing out of the stream,
+          // which left the run `running` forever, the client waiting for an
+          // update that never came, and the abort listener attached.
+          persisted = false;
+          logger.error("Failed to persist chat turn", { runId: setup.runId, error: error instanceof Error ? error.message : String(error) });
+          await sql`
             update conversation_runs
-            set status = ${failedError ? "failed" : "completed"},
-                response = ${JSON.stringify({ finishReason, content: assistantText })}::jsonb,
-                ended_at = now(),
-                error_message = ${failedError}
-            where id = ${setup.runId} and owner_user_id = ${user.id}
-          `;
-
-          await tx`
-            update conversations
-            set active_leaf_message_id = ${activeLeafMessageId},
-                updated_at = now()
-            where id = ${setup.conversationId} and owner_user_id = ${user.id}
-          `;
-        });
-        if (assistantText) {
+            set status = 'failed', ended_at = now(), error_message = 'The reply could not be saved.'
+            where id = ${setup.runId} and owner_user_id = ${user.id} and status = 'running'
+          `.catch(() => {
+            // Still unreachable; the run stays as it is and the client is told below.
+          });
+          send({
+            type: "error",
+            error: { code: "persist_failed", message: "The reply could not be saved. Reload the conversation and try again.", retryable: true }
+          } satisfies StreamEvent);
+        }
+        if (assistantText && persisted) {
           await recordUsage({
             ownerUserId: user.id,
             providerAccountId: String(body.providerAccountId),
@@ -438,7 +460,7 @@ export async function POST(request: Request) {
           activeLeafMessageId,
           assistantMessageId: assistantText ? setup.assistantMessageId : null
         };
-        send(updatedEvent);
+        if (persisted) send(updatedEvent);
 
         try {
           controller.close();

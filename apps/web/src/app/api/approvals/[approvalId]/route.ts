@@ -13,6 +13,7 @@ import {
 import { enqueueAgentRunJob } from "@packetchat/jobs";
 import { jsonError, jsonOk, requestIp, userAgent } from "../../../../lib/http";
 import { dispatchApprovedResume, finalizeRejectedRun } from "../../../../lib/agent-runtime/approval-resume";
+import type { JSONValue } from "postgres";
 
 type RouteContext = { params: Promise<{ approvalId: string }> };
 
@@ -115,7 +116,7 @@ export async function PATCH(request: Request, context: RouteContext) {
     const updatedRows = await tx<ApprovalStepRow[]>`
       update agent_run_steps
       set status = ${nextStatus},
-          output = output || ${JSON.stringify(decisionOutput)}::jsonb,
+          output = coalesce(output, '{}'::jsonb) || ${tx.json(decisionOutput as JSONValue)},
           ended_at = now()
       where id = ${approvalId}
       returning id, run_id, status, input, output
@@ -123,7 +124,7 @@ export async function PATCH(request: Request, context: RouteContext) {
 
     await tx`
       insert into agent_run_events (run_id, sequence_no, event_type, payload)
-      select ${approval.run_id}, coalesce(max(sequence_no), 0) + 1, ${`approval.${decision}`}, ${JSON.stringify({ approvalId, decision, noteProvided: Boolean(note) })}::jsonb
+      select ${approval.run_id}, coalesce(max(sequence_no), 0) + 1, ${`approval.${decision}`}, ${tx.json({ approvalId, decision, noteProvided: Boolean(note) } as JSONValue)}
       from agent_run_events
       where run_id = ${approval.run_id}
     `;

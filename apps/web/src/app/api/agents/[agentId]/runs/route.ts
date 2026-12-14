@@ -1,3 +1,4 @@
+import { isUuid } from "@packetchat/contracts";
 import { authenticateRequest } from "@packetchat/auth";
 import { getSql } from "@packetchat/db";
 import { logger } from "@packetchat/observability";
@@ -19,10 +20,10 @@ import { jsonError, jsonOk } from "../../../../../lib/http";
 import { getAgentAccess } from "../../../../../lib/agent-access";
 import { dispatchAgentRun } from "../../../../../lib/agent-run-dispatch";
 import { agentRateLimit } from "../../../../../lib/rate-limit";
+import type { JSONValue } from "postgres";
 
 // resolved_provider_account_id is a uuid column; agent specs are not validated
 // as uuids when they are written, so the value is checked before it reaches SQL.
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type RouteContext = { params: Promise<{ agentId: string }> };
 
@@ -106,7 +107,7 @@ export async function POST(request: Request, context: RouteContext) {
   // agent spec, which the draft writer does not constrain. Rejecting here keeps
   // a malformed spec a 400 rather than a 22P02 that aborts the insert - which
   // would roll back the conversation and the user's own message with it.
-  if (!UUID_PATTERN.test(providerAccountId)) {
+  if (!isUuid(providerAccountId)) {
     return jsonError("Agent spec has an invalid providerAccountId. Re-select the provider account and publish again.", 400);
   }
   if (!model) return jsonError("Agent spec is missing model. Save and publish a model before running.", 400);
@@ -148,8 +149,8 @@ export async function POST(request: Request, context: RouteContext) {
           ${conversationId},
           ${user.id},
           'user',
-          ${JSON.stringify(textMessageContent(inputText))}::jsonb,
-          ${JSON.stringify({ agentId: version.agent_id, agentName: version.agent_name, agentMode: "single_pass_augmented" })}::jsonb,
+          ${tx.json(textMessageContent(inputText) as JSONValue)},
+          ${tx.json({ agentId: version.agent_id, agentName: version.agent_name, agentMode: "single_pass_augmented" } as JSONValue)},
           ${previousLeafId}
         )
       `;
@@ -176,8 +177,8 @@ export async function POST(request: Request, context: RouteContext) {
         ${conversationId},
         ${conversationId ? "chat" : "manual"},
         ${runAsync ? "queued" : "running"},
-        ${JSON.stringify({ text: inputText })}::jsonb,
-        ${JSON.stringify(version.manifest)}::jsonb,
+        ${tx.json({ text: inputText } as JSONValue)},
+        ${tx.json(version.manifest as JSONValue)},
         ${providerAccountId},
         ${model},
         ${userMessageId}
@@ -192,7 +193,12 @@ export async function POST(request: Request, context: RouteContext) {
   // Authorization is done; from here the executor only needs an owner id, so it
   // runs on the same ports the queue worker uses.
   const deps = createAgentRunDeps();
-  await deps.addRunEvent(runId, "run.created", { inputText });
+  // Best effort: the run row and its user message are already committed, so a
+  // failure to append this event must not strand the run before it is
+  // dispatched (an async run would sit in `queued` with no job behind it).
+  await deps.addRunEvent(runId, "run.created", { inputText }).catch((error) => {
+    logger.warn("Could not record run.created event", { runId, error: error instanceof Error ? error.message : String(error) });
+  });
 
   // Async execution: the run keeps going after the response is sent, so it
   // survives the client closing the tab and is not capped by the gateway's
@@ -244,28 +250,13 @@ export async function POST(request: Request, context: RouteContext) {
     return jsonOk({ runId, conversationId, status: "queued" }, { status: 202 });
   }
 
+  // The synchronous path records its reply through the same writer as the
+  // detached path and the worker. That writer takes a per-run lock and skips a
+  // duplicate, so a cancellation (DELETE writes its own outcome) racing the
+  // executor's failure cannot leave two replies under one user message.
   try {
     const result = await executeRun(deps, { runId, resourceOwnerUserId: access.ownerUserId, spec: { ...version.spec, providerAccountId, model }, inputText, signal: request.signal });
-    if (conversationId) {
-      await sql.begin(async (tx) => {
-        const assistantMessageId = randomUUID();
-        await tx`
-          insert into messages (id, conversation_id, owner_user_id, role, content, metadata, parent_message_id)
-          values (
-            ${assistantMessageId},
-            ${conversationId},
-            ${user.id},
-            'assistant',
-            ${JSON.stringify(textMessageContent(result.outputText))}::jsonb,
-            ${JSON.stringify({ agentId: version.agent_id, agentName: version.agent_name, agentRunId: runId, agentMode: "single_pass_augmented", status: result.status })}::jsonb,
-            ${userMessageId}
-          )
-        `;
-        await tx`
-          update conversations set active_leaf_message_id = ${assistantMessageId}, updated_at = now() where id = ${conversationId} and owner_user_id = ${user.id}
-        `;
-      });
-    }
+    await recordRunOutcome({ conversationId, runId, userId: user.id, version, status: result.status, text: result.outputText, userMessageId });
     return jsonOk({
       runId,
       conversationId,
@@ -278,26 +269,9 @@ export async function POST(request: Request, context: RouteContext) {
     // Match the status executeRun persisted on the run row (cancelled/timed_out
     // rather than a blanket "failed") so the message and the run row agree.
     const failureStatus = runFailureStatus(message);
-    if (conversationId) {
-      await sql.begin(async (tx) => {
-        const assistantMessageId = randomUUID();
-        await tx`
-          insert into messages (id, conversation_id, owner_user_id, role, content, metadata, parent_message_id)
-          values (
-            ${assistantMessageId},
-            ${conversationId},
-            ${user.id},
-            'assistant',
-            ${JSON.stringify(textMessageContent(`Error: ${message}`))}::jsonb,
-            ${JSON.stringify({ agentId: version.agent_id, agentName: version.agent_name, agentRunId: runId, agentMode: "single_pass_augmented", status: failureStatus })}::jsonb,
-            ${userMessageId}
-          )
-        `;
-        await tx`
-          update conversations set active_leaf_message_id = ${assistantMessageId}, updated_at = now() where id = ${conversationId} and owner_user_id = ${user.id}
-        `;
-      });
-    }
+    await recordRunOutcome({ conversationId, runId, userId: user.id, version, status: failureStatus, text: `Error: ${message}`, userMessageId }).catch((recordError) => {
+      logger.error("Could not record the agent run outcome", { runId, error: recordError instanceof Error ? recordError.message : String(recordError) });
+    });
     return jsonOk({ runId, conversationId, status: failureStatus, error: message }, { status: 201 });
   }
 }

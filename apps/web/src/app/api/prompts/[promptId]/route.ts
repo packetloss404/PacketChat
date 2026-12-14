@@ -1,6 +1,7 @@
 import { authenticateRequest } from "@packetchat/auth";
 import { getSql } from "@packetchat/db";
 import { jsonError, jsonOk } from "../../../../lib/http";
+import type { JSONValue } from "postgres";
 
 type RouteContext = { params: Promise<{ promptId: string }> };
 
@@ -60,7 +61,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       set name = coalesce(${nextName}, name),
           description = case when ${description !== undefined} then ${nextDescription} else description end,
           body = ${nextBody},
-          variables = ${JSON.stringify(nextVariables)}::jsonb,
+          variables = ${tx.json(nextVariables as JSONValue)},
           updated_at = now()
       where id = ${promptId} and owner_user_id = ${user.id}
       returning id, name, description, body, variables, created_at, updated_at
@@ -76,7 +77,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       `;
       await tx`
         insert into prompt_versions (prompt_template_id, version_number, body, variables, change_summary)
-        values (${promptId}, ${versions[0]!.next_version}, ${nextBody}, ${JSON.stringify(nextVariables)}::jsonb, 'Edited prompt')
+        values (${promptId}, ${versions[0]!.next_version}, ${nextBody}, ${tx.json(nextVariables as JSONValue)}, 'Edited prompt')
       `;
     }
 

@@ -3,6 +3,7 @@ import { bearerTokenFromHeaders, decryptJsonSecret, encryptJsonSecret } from "@p
 import { getConfig } from "@packetchat/config";
 import {
   assertSafePublicOutboundUrl,
+  publicOnlyFetch,
   validatePublicOutboundUrl
 } from "@packetchat/providers";
 import {
@@ -168,7 +169,7 @@ export async function callPacketAgent(
   headers.set("PacketAgent-Workspace-Id", connection.workspaceId || credentials.workspaceId);
 
   try {
-    return await fetch(target, { ...init, headers, signal: controller.signal, redirect: "manual" });
+    return await publicOnlyFetch(target, { ...init, headers, signal: controller.signal, redirect: "manual" });
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") {
       throw new PacketAgentError("PacketAgent request timed out");
@@ -200,7 +201,7 @@ export async function fetchSignedCallback(url: string): Promise<{ status: number
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CALLBACK_TIMEOUT_MS);
   try {
-    const response = await fetch(safe.value, { signal: controller.signal, redirect: "manual", headers: { accept: "application/json" } });
+    const response = await publicOnlyFetch(safe.value, { signal: controller.signal, redirect: "manual", headers: { accept: "application/json" } });
     const body = await response.json().catch(() => null);
     return { status: response.status, body };
   } catch {

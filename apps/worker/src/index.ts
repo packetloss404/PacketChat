@@ -25,6 +25,7 @@ import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Worker } from "bullmq";
+import type { JSONValue } from "postgres";
 
 // Compile-time proof that the cleanup queue payload and the worker's cleanup
 // targets are the same set of strings. Adding or renaming a target on one side
@@ -66,7 +67,7 @@ async function markIngestionFailed(input: FileIngestionJob, errorMessage: string
     await tx`
       update knowledge_documents
       set ingest_status = 'failed',
-          source_metadata = source_metadata || ${JSON.stringify({ error: errorMessage })}::jsonb,
+          source_metadata = source_metadata || ${tx.json({ error: errorMessage } as JSONValue)},
           updated_at = now()
       where id = ${input.documentId}
         and owner_user_id = ${input.ownerUserId}
@@ -74,7 +75,7 @@ async function markIngestionFailed(input: FileIngestionJob, errorMessage: string
     await tx`
       update attachments
       set status = 'failed',
-          metadata = metadata || ${JSON.stringify({ error: errorMessage })}::jsonb
+          metadata = metadata || ${tx.json({ error: errorMessage } as JSONValue)}
       where id = ${input.attachmentId}
         and owner_user_id = ${input.ownerUserId}
     `;
@@ -97,7 +98,7 @@ async function recordJobFailure(input: {
         ${input.jobName},
         ${input.jobId ?? null},
         ${input.errorMessage},
-        ${JSON.stringify(input.payload ?? {})}::jsonb
+        ${sql.json((input.payload ?? {}) as JSONValue)}
       )
     `;
   } catch (error) {
@@ -136,6 +137,11 @@ function startHealthHeartbeat() {
 
 // Every worker created, so SIGTERM can drain rather than sever in-flight jobs.
 const runningWorkers: Worker<never, never, never>[] = [];
+// Rows per knowledge_chunks insert statement (7 parameters each, far below the
+// 65535 bind-parameter limit).
+const CHUNK_INSERT_BATCH = 200;
+// Aborted by shutdown() once in-flight runs have had their grace period.
+const shutdownController = new AbortController();
 
 function attachFailureRecorder<DataType, ResultType, NameType extends string>(
   queueName: string,
@@ -228,31 +234,35 @@ async function ingestFile(jobData: FileIngestionJob) {
 
     await sql.begin(async (tx) => {
       await tx`delete from knowledge_chunks where document_id = ${document.id}`;
-      for (const [index, chunk] of chunks.entries()) {
+      // Multi-row inserts: one statement per CHUNK_INSERT_BATCH chunks rather
+      // than one round trip per chunk, which dominated ingestion time for large
+      // documents. jsonb values are wrapped in tx.json() so the row helper does
+      // not turn the embedding array into a Postgres array.
+      for (let start = 0; start < chunks.length; start += CHUNK_INSERT_BATCH) {
+        const rows = chunks.slice(start, start + CHUNK_INSERT_BATCH).map((chunk, offset) => ({
+          document_id: document.id,
+          owner_user_id: document.owner_user_id,
+          chunk_index: start + offset,
+          content: chunk.content,
+          token_count: chunk.tokenCount,
+          embedding: tx.json(createLocalEmbedding(chunk.content) as JSONValue),
+          metadata: tx.json({ startWord: chunk.startWord, endWord: chunk.endWord, ...extractionMetadata } as JSONValue)
+        }));
         await tx`
-          insert into knowledge_chunks (document_id, owner_user_id, chunk_index, content, token_count, embedding, metadata)
-          values (
-            ${document.id},
-            ${document.owner_user_id},
-            ${index},
-            ${chunk.content},
-            ${chunk.tokenCount},
-            ${JSON.stringify(createLocalEmbedding(chunk.content))}::jsonb,
-            ${JSON.stringify({ startWord: chunk.startWord, endWord: chunk.endWord, ...extractionMetadata })}::jsonb
-          )
+          insert into knowledge_chunks ${tx(rows, "document_id", "owner_user_id", "chunk_index", "content", "token_count", "embedding", "metadata")}
         `;
       }
       await tx`
         update knowledge_documents
         set ingest_status = 'ready',
-            source_metadata = source_metadata || ${JSON.stringify({ chunkCount: chunks.length, ...extractionMetadata })}::jsonb,
+            source_metadata = source_metadata || ${tx.json({ chunkCount: chunks.length, ...extractionMetadata } as JSONValue)},
             updated_at = now()
         where id = ${document.id}
       `;
       await tx`
         update attachments
         set status = 'ready',
-            metadata = metadata || ${JSON.stringify({ chunkCount: chunks.length })}::jsonb
+            metadata = metadata || ${tx.json({ chunkCount: chunks.length } as JSONValue)}
         where id = ${jobData.attachmentId}
       `;
     });
@@ -305,7 +315,10 @@ async function main() {
     // failed run lands in job_failures and BullMQ retries it instead of
     // completing as a success that ran nothing. The one quiet outcome is a run
     // another executor already owns.
-    const result = await runAgentRunJob(job.data, createAgentRunJobDeps(), { maxRunMs: MAX_RUN_EXECUTION_MS });
+    const result = await runAgentRunJob(job.data, createAgentRunJobDeps(), {
+      maxRunMs: MAX_RUN_EXECUTION_MS,
+      shutdownSignal: shutdownController.signal
+    });
     if (!result.executed) {
       logger.info("Agent run job skipped; the run is already claimed", {
         jobId: job.id,
@@ -362,6 +375,10 @@ main().catch((error) => {
 // process from ever exiting - the container would then be SIGKILLed anyway, and
 // a stalled job is redelivered after its lock expires.
 const SHUTDOWN_DRAIN_MS = 20_000;
+// In-flight agent runs get this long to finish on their own; after it they are
+// aborted so each records a terminal status and a conversation message within
+// the remaining drain time. Compose gives the worker a 30s stop grace period.
+const SHUTDOWN_RUN_GRACE_MS = 10_000;
 
 let shuttingDown = false;
 
@@ -371,6 +388,10 @@ async function shutdown(signal: string) {
   logger.info("PacketChat worker shutting down", { signal, workers: runningWorkers.length });
 
   let timer: NodeJS.Timeout | undefined;
+  const abortRuns = setTimeout(() => {
+    logger.warn("Aborting in-flight agent runs for shutdown", { graceMs: SHUTDOWN_RUN_GRACE_MS });
+    shutdownController.abort();
+  }, SHUTDOWN_RUN_GRACE_MS);
   try {
     await Promise.race([
       Promise.allSettled(runningWorkers.map((worker) => worker.close())),
@@ -385,6 +406,7 @@ async function shutdown(signal: string) {
     logger.error("Worker shutdown failed", { error: error instanceof Error ? error.message : String(error) });
   } finally {
     if (timer) clearTimeout(timer);
+    clearTimeout(abortRuns);
   }
 
   logger.info("PacketChat worker stopped", { signal });

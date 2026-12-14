@@ -73,6 +73,14 @@ export async function verifyPassword(passwordHash: string, password: string): Pr
   return verify(passwordHash, password);
 }
 
+let decoyHash: Promise<string> | undefined;
+
+/** A hash with the same parameters as real credentials, created once per process. */
+function timingDecoyHash(): Promise<string> {
+  decoyHash ??= hashPassword(randomBytes(32).toString("base64url"));
+  return decoyHash;
+}
+
 function jwtSecret(): Uint8Array {
   return new TextEncoder().encode(getConfig().JWT_SECRET);
 }
@@ -145,7 +153,17 @@ export async function authenticateRequest(headers: Headers): Promise<Authenticat
   `;
 
   const user = rows[0] ?? null;
-  if (user) await sql`update sessions set last_seen_at = now() where id = ${user.sessionId}`;
+  // Record activity at most once a minute per session. Writing on every request
+  // (including the 2.5s run polls) produced a row version and WAL record per
+  // API call for no gain: the idle timeout is measured in hours, so a minute of
+  // slack in last_seen_at cannot change whether a session has expired.
+  if (user) {
+    const throttleSeconds = Math.max(1, Math.min(60, Math.floor(config.SESSION_IDLE_TIMEOUT_SECONDS / 2)));
+    await sql`
+      update sessions set last_seen_at = now()
+      where id = ${user.sessionId} and last_seen_at < now() - (${throttleSeconds} || ' seconds')::interval
+    `;
+  }
   return user;
 }
 
@@ -217,7 +235,12 @@ export async function loginWithPassword(input: {
   `;
 
   const row = rows[0];
-  if (!row || !(await verifyPassword(row.password_hash, input.password))) {
+  // An unknown email still pays for one argon2 verification, so the response
+  // time does not reveal which addresses have accounts.
+  const passwordOk = row
+    ? await verifyPassword(row.password_hash, input.password)
+    : await verifyPassword(await timingDecoyHash(), input.password).then(() => false);
+  if (!row || !passwordOk) {
     await recordAuditEvent({ action: "auth.login.failure", outcome: "failure", metadata: { email: input.email } });
     return null;
   }

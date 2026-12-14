@@ -113,26 +113,26 @@ async function ensureProject(tx, ownerId, input) {
 }
 
 async function ensurePrompt(tx, ownerId, input) {
-  const variablesJson = JSON.stringify(input.variables);
+  const variablesJson = tx.json(input.variables);
   const existing = await tx`select id from prompt_templates where owner_user_id = ${ownerId} and name = ${input.name} limit 1`;
   const templateId = existing[0]?.id;
 
   if (templateId) {
     await tx`
       update prompt_templates
-      set description = ${input.description}, body = ${input.body}, variables = ${variablesJson}::jsonb, updated_at = now()
+      set description = ${input.description}, body = ${input.body}, variables = ${variablesJson}, updated_at = now()
       where id = ${templateId}
     `;
   } else {
     const rows = await tx`
       insert into prompt_templates (owner_user_id, name, description, body, variables)
-      values (${ownerId}, ${input.name}, ${input.description}, ${input.body}, ${variablesJson}::jsonb)
+      values (${ownerId}, ${input.name}, ${input.description}, ${input.body}, ${variablesJson})
       returning id
     `;
     const newTemplateId = rows[0].id;
     await tx`
       insert into prompt_versions (prompt_template_id, version_number, body, variables, change_summary)
-      values (${newTemplateId}, 1, ${input.body}, ${variablesJson}::jsonb, 'Demo seed initial version')
+      values (${newTemplateId}, 1, ${input.body}, ${variablesJson}, 'Demo seed initial version')
     `;
     return newTemplateId;
   }
@@ -141,13 +141,13 @@ async function ensurePrompt(tx, ownerId, input) {
   if (version[0]) {
     await tx`
       update prompt_versions
-      set body = ${input.body}, variables = ${variablesJson}::jsonb, change_summary = 'Demo seed initial version'
+      set body = ${input.body}, variables = ${variablesJson}, change_summary = 'Demo seed initial version'
       where id = ${version[0].id}
     `;
   } else {
     await tx`
       insert into prompt_versions (prompt_template_id, version_number, body, variables, change_summary)
-      values (${templateId}, 1, ${input.body}, ${variablesJson}::jsonb, 'Demo seed initial version')
+      values (${templateId}, 1, ${input.body}, ${variablesJson}, 'Demo seed initial version')
     `;
   }
 
@@ -180,13 +180,13 @@ async function ensureConversation(tx, ownerId, projectId, input) {
     if (found[0]) {
       await tx`
         update messages
-        set role = ${message.role}, content = ${JSON.stringify(textContent(message.text))}::jsonb, metadata = ${JSON.stringify(metadata)}::jsonb
+        set role = ${message.role}, content = ${tx.json(textContent(message.text))}, metadata = ${tx.json(metadata)}
         where id = ${found[0].id}
       `;
     } else {
       await tx`
         insert into messages (conversation_id, owner_user_id, role, content, metadata)
-        values (${conversationId}, ${ownerId}, ${message.role}, ${JSON.stringify(textContent(message.text))}::jsonb, ${JSON.stringify(metadata)}::jsonb)
+        values (${conversationId}, ${ownerId}, ${message.role}, ${tx.json(textContent(message.text))}, ${tx.json(metadata)})
       `;
     }
   }
@@ -195,18 +195,18 @@ async function ensureConversation(tx, ownerId, projectId, input) {
 }
 
 async function ensureKnowledge(tx, ownerId) {
-  const retrievalDefaults = JSON.stringify({ limit: 5, seedKey });
+  const retrievalDefaults = tx.json({ limit: 5, seedKey });
   const kbName = "Demo: PacketChat Product Knowledge";
   const existingKb = await tx`select id from knowledge_bases where owner_user_id = ${ownerId} and name = ${kbName} limit 1`;
   const knowledgeBaseId = existingKb[0]?.id ?? (await tx`
     insert into knowledge_bases (owner_user_id, name, description, retrieval_defaults)
-    values (${ownerId}, ${kbName}, 'Seeded knowledge base for local UI redesign walkthroughs.', ${retrievalDefaults}::jsonb)
+    values (${ownerId}, ${kbName}, 'Seeded knowledge base for local UI redesign walkthroughs.', ${retrievalDefaults})
     returning id
   `)[0].id;
 
   await tx`
     update knowledge_bases
-    set description = 'Seeded knowledge base for local UI redesign walkthroughs.', status = 'active', retrieval_defaults = ${retrievalDefaults}::jsonb, updated_at = now()
+    set description = 'Seeded knowledge base for local UI redesign walkthroughs.', status = 'active', retrieval_defaults = ${retrievalDefaults}, updated_at = now()
     where id = ${knowledgeBaseId}
   `;
 
@@ -219,13 +219,13 @@ async function ensureKnowledge(tx, ownerId) {
   `;
   const documentId = existingDoc[0]?.id ?? (await tx`
     insert into knowledge_documents (knowledge_base_id, owner_user_id, title, mime_type, ingest_status, source_metadata)
-    values (${knowledgeBaseId}, ${ownerId}, ${documentTitle}, 'text/markdown', 'ready', ${JSON.stringify(sourceMetadata)}::jsonb)
+    values (${knowledgeBaseId}, ${ownerId}, ${documentTitle}, 'text/markdown', 'ready', ${tx.json(sourceMetadata)})
     returning id
   `)[0].id;
 
   await tx`
     update knowledge_documents
-    set mime_type = 'text/markdown', ingest_status = 'ready', source_metadata = ${JSON.stringify(sourceMetadata)}::jsonb, updated_at = now()
+    set mime_type = 'text/markdown', ingest_status = 'ready', source_metadata = ${tx.json(sourceMetadata)}, updated_at = now()
     where id = ${documentId}
   `;
 
@@ -240,7 +240,7 @@ async function ensureKnowledge(tx, ownerId) {
     const metadata = { seedKey, topic: ["overview", "knowledge", "agents", "redesign"][index] };
     await tx`
       insert into knowledge_chunks (document_id, owner_user_id, chunk_index, content, token_count, embedding, metadata)
-      values (${documentId}, ${ownerId}, ${index}, ${content}, ${content.split(/\s+/).length}, ${JSON.stringify(createLocalEmbedding(content))}::jsonb, ${JSON.stringify(metadata)}::jsonb)
+      values (${documentId}, ${ownerId}, ${index}, ${content}, ${content.split(/\s+/).length}, ${tx.json(createLocalEmbedding(content))}, ${tx.json(metadata)})
       on conflict (document_id, chunk_index) do update set
         content = excluded.content,
         token_count = excluded.token_count,
@@ -282,16 +282,16 @@ async function ensureAgent(tx, ownerId, knowledgeBaseId) {
   if (!draftId) {
     draftId = (await tx`
       insert into agent_drafts (agent_id, owner_user_id, spec, editor_state)
-      values (${agentId}, ${ownerId}, ${JSON.stringify(spec)}::jsonb, ${JSON.stringify(editorState)}::jsonb)
+      values (${agentId}, ${ownerId}, ${tx.json(spec)}, ${tx.json(editorState)})
       returning id
     `)[0].id;
   } else {
     await tx`
       update agent_drafts
       set
-        revision = case when spec is distinct from ${JSON.stringify(spec)}::jsonb then revision + 1 else revision end,
-        spec = ${JSON.stringify(spec)}::jsonb,
-        editor_state = ${JSON.stringify(editorState)}::jsonb,
+        revision = case when spec is distinct from ${tx.json(spec)} then revision + 1 else revision end,
+        spec = ${tx.json(spec)},
+        editor_state = ${tx.json(editorState)},
         updated_at = now()
       where id = ${draftId}
     `;
@@ -316,7 +316,7 @@ async function ensureAgent(tx, ownerId, knowledgeBaseId) {
   if (!draftBinding[0]) {
     await tx`
       insert into agent_knowledge_bindings (agent_draft_id, knowledge_base_id, binding_config, retrieval_override)
-      values (${draftId}, ${knowledgeBaseId}, ${JSON.stringify({ seedKey })}::jsonb, ${JSON.stringify({ limit: 5 })}::jsonb)
+      values (${draftId}, ${knowledgeBaseId}, ${tx.json({ seedKey })}, ${tx.json({ limit: 5 })})
     `;
   }
 
@@ -334,12 +334,12 @@ async function ensureAgent(tx, ownerId, knowledgeBaseId) {
     const nextVersion = await tx`select coalesce(max(version_number), 0) + 1 as version_number from agent_versions where agent_id = ${agentId}`;
     versionId = (await tx`
       insert into agent_versions (agent_id, owner_user_id, version_number, spec, manifest, content_hash, change_summary)
-      values (${agentId}, ${ownerId}, ${nextVersion[0].version_number}, ${JSON.stringify(spec)}::jsonb, ${JSON.stringify(manifest)}::jsonb, ${contentHash}, 'Demo seed published version')
+      values (${agentId}, ${ownerId}, ${nextVersion[0].version_number}, ${tx.json(spec)}, ${tx.json(manifest)}, ${contentHash}, 'Demo seed published version')
       returning id
     `)[0].id;
     await tx`
       insert into agent_knowledge_bindings (agent_version_id, knowledge_base_id, binding_config, retrieval_override)
-      values (${versionId}, ${knowledgeBaseId}, ${JSON.stringify({ seedKey })}::jsonb, ${JSON.stringify({ limit: 5 })}::jsonb)
+      values (${versionId}, ${knowledgeBaseId}, ${tx.json({ seedKey })}, ${tx.json({ limit: 5 })})
     `;
   }
 

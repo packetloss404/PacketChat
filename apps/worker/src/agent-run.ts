@@ -32,6 +32,9 @@ export type AgentRunContext = {
   resume?: ExecuteRunResume;
 };
 
+/** Matches publicRunError's "cancelled" pattern, so the user sees this text and the run is marked cancelled. */
+export const WORKER_SHUTDOWN_MESSAGE = "Agent run cancelled because the worker restarted before it finished. Run it again.";
+
 export type AgentRunClaim =
   | { claimed: true }
   | { claimed: false; status: string | null };
@@ -76,7 +79,7 @@ function requiredId(value: unknown, field: string) {
 export async function runAgentRunJob(
   job: AgentRunJob,
   deps: AgentRunJobDeps,
-  options: { maxRunMs: number }
+  options: { maxRunMs: number; shutdownSignal?: AbortSignal }
 ): Promise<AgentRunJobResult> {
   const runId = requiredId(job?.runId, "runId");
   const agentId = requiredId(job?.agentId, "agentId");
@@ -96,6 +99,13 @@ export async function runAgentRunJob(
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(new Error("Agent run timed out")), options.maxRunMs);
+  // A worker that is shutting down ends the run with a recorded outcome rather
+  // than exiting under it. Exiting left the row `running`; the redelivered job
+  // cannot reclaim it (re-running would repeat paid provider calls), so the
+  // conversation waited for an answer until someone polled that one run.
+  const onShutdown = () => controller.abort(new Error(WORKER_SHUTDOWN_MESSAGE));
+  if (options.shutdownSignal?.aborted) onShutdown();
+  else options.shutdownSignal?.addEventListener("abort", onShutdown, { once: true });
   let executed = false;
   try {
     const result = await deps.execute({ context, signal: controller.signal });
@@ -124,5 +134,6 @@ export async function runAgentRunJob(
     throw error;
   } finally {
     clearTimeout(timeout);
+    options.shutdownSignal?.removeEventListener("abort", onShutdown);
   }
 }

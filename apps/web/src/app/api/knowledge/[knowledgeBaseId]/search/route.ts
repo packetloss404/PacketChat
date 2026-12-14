@@ -8,6 +8,7 @@ import {
   rankLocalHybridResults
 } from "@packetchat/files";
 import { jsonError, jsonOk } from "../../../../../lib/http";
+import type { JSONValue } from "postgres";
 
 const MAX_LIMIT = 50;
 const MAX_OFFSET = 5_000;
@@ -189,7 +190,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ kno
 
   await sql`
     insert into retrieval_runs (owner_user_id, knowledge_base_id, query, results)
-    values (${user.id}, ${knowledgeBaseId}, ${query}, ${JSON.stringify(results)}::jsonb)
+    values (${user.id}, ${knowledgeBaseId}, ${query}, ${sql.json(results as JSONValue)})
   `;
 
   return jsonOk({

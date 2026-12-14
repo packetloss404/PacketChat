@@ -1,12 +1,28 @@
 import { getConfig } from "@packetchat/config";
 import { getSql, recordAuditEvent } from "@packetchat/db";
 import { hashPassword, validatePasswordPolicy } from "@packetchat/auth";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { jsonError, jsonOk } from "../../../../lib/http";
+import { authRateLimit } from "../../../../lib/rate-limit";
+
+// Compares digests so the comparison takes the same time whatever the input's
+// length or how many leading characters match.
+function tokenMatches(candidate: unknown, expected: string) {
+  if (typeof candidate !== "string") return false;
+  const a = createHash("sha256").update(candidate).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
+}
 
 export async function POST(request: Request) {
+  // Bootstrap is unauthenticated until the first admin exists, so it shares the
+  // login limit rather than accepting unlimited token guesses.
+  const limited = await authRateLimit(request);
+  if (limited) return limited;
+
   const body = await request.json().catch(() => null);
   const config = getConfig();
-  if (!body || body.bootstrapToken !== config.BOOTSTRAP_TOKEN) return jsonError("Invalid bootstrap token", 403);
+  if (!body || !tokenMatches(body.bootstrapToken, config.BOOTSTRAP_TOKEN)) return jsonError("Invalid bootstrap token", 403);
   if (!body.email || !body.password) return jsonError("Email and password are required", 400);
 
   const passwordFailures = validatePasswordPolicy(String(body.password));

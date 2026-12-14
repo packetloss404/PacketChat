@@ -49,3 +49,12 @@ test("parseConfig rejects placeholder production secrets", () => {
     /BOOTSTRAP_TOKEN must not use a placeholder.*ENCRYPTION_KEY_BASE64 must not use a placeholder.*JWT_SECRET must not use a placeholder.*S3_SECRET_KEY must not use a placeholder/
   );
 });
+
+test("staging rejects placeholder secrets but not plain-http transport", () => {
+  const staging = { ...validProductionEnv, APP_ENV: "staging", APP_BASE_URL: "http://staging.internal.test", COOKIE_SECURE: "false" } as NodeJS.ProcessEnv;
+  assert.equal(parseConfig(staging).APP_ENV, "staging");
+  assert.throws(
+    () => parseConfig({ ...staging, BOOTSTRAP_TOKEN: "change-me-before-deploy" } as NodeJS.ProcessEnv),
+    /BOOTSTRAP_TOKEN must not use a placeholder or development value in staging/
+  );
+});

@@ -6,6 +6,10 @@ on:
     branches:
       - main
 
+# The jobs only read the repository; nothing here needs to write to it.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true

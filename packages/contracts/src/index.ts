@@ -39,7 +39,7 @@ export const normalizedChatRequestSchema = z.object({
   stream: z.boolean().default(true),
   temperature: z.number().min(0).max(2).optional(),
   maxOutputTokens: z.number().int().positive().optional(),
-  providerHints: z.record(z.unknown()).optional()
+  providerHints: z.record(z.string(), z.unknown()).optional()
 });
 
 export type NormalizedChatRequest = z.infer<typeof normalizedChatRequestSchema>;
@@ -49,15 +49,29 @@ export type NormalizedChatRequest = z.infer<typeof normalizedChatRequestSchema>;
  * model request. They are kept out of `normalizedChatRequestSchema` so the
  * provider adapters only ever see the provider-facing shape.
  */
+/**
+ * Matches the 8-4-4-4-12 hex form Postgres accepts for a `uuid` column. Ids that
+ * reach a query without this check make Postgres raise `22P02`, which surfaces
+ * as an unhandled 500 instead of a 400/404.
+ */
+export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_PATTERN.test(value);
+}
+
+/** Any 8-4-4-4-12 hex id (not limited to RFC variant bits, unlike `z.uuid()`). */
+const idSchema = z.guid();
+
 export const chatRequestControlsSchema = z.object({
-  conversationId: z.string().nullable().optional(),
-  parentMessageId: z.string().nullable().optional(),
-  editMessageId: z.string().optional(),
+  conversationId: idSchema.nullable().optional(),
+  parentMessageId: idSchema.nullable().optional(),
+  editMessageId: idSchema.optional(),
   regenerate: z.boolean().optional(),
   /** Project whose instructions are injected for this turn and, for a new chat, which owns it. */
-  projectId: z.string().uuid().nullable().optional(),
+  projectId: idSchema.nullable().optional(),
   /** Chat-scoped attachment ids whose extracted text is injected for this turn. */
-  attachmentIds: z.array(z.string().uuid()).max(20).optional()
+  attachmentIds: z.array(idSchema).max(20).optional()
 });
 
 export type ChatRequestControls = z.infer<typeof chatRequestControlsSchema>;
