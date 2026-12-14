@@ -46,7 +46,7 @@ database through fakes.
 **Problem.** Every jsonb write used ``${JSON.stringify(value)}::jsonb``. With
 postgres.js, the `::jsonb` cast types the parameter as jsonb, and the driver
 then serialises it again. Postgres stored `"{\"a\":1}"`, a string, rather than
-`{"a":1}`. Fifty-eight writes were affected, across agent specs, message
+`{"a":1}`. Sixty writes were affected, across agent specs, message
 content, run steps, attachment and knowledge metadata, embeddings, prompts and
 usage. Reads in JavaScript mostly happened to work, because a string came back
 and was displayed or passed along. SQL that looked inside the values silently
@@ -69,8 +69,9 @@ those two writes alone.
 `jsonb_typeof(${sql.json(x)})` returning `object`.
 
 **Solution.**
-- A codemod rewrote all 58 writes to `sql.json(value)` and placed the type
-  import correctly. Each changed site was then reviewed by hand.
+- All 60 writes now use `sql.json(value)`. A codemod made most of the
+  changes and placed the type import; the rest were done by hand, and every
+  changed site was reviewed.
 - Migration `0013` repairs existing rows:
   - It decodes string-wrapped values in every jsonb column, repeatedly, for
     specs that had been encoded twice.
@@ -191,7 +192,7 @@ benchmarked.
 - On the isolated Compose stack: `/api/readyz` reports `version: 0.2.0`;
   `npm run smoke` passes with authenticated CRUD, knowledge upload and search;
   the Playwright suite passes (31 tests); the malformed-id probe reports no
-  5xx; the 8 MiB body cap returns `413`; security headers are present on pages.
+  5xx; a request declaring a body over 8 MiB returns `413`; security headers are present on pages.
 - `npm audit --omit=dev`: **0 vulnerabilities** (from 1 high, 2 moderate,
   1 low).
 
@@ -210,7 +211,7 @@ benchmarked.
 
 - **Tests that fake the database cannot catch serialisation bugs.** One real
   integration test that asked Postgres for `jsonb_typeof` would have caught a
-  defect that touched 58 writes.
+  defect that touched 60 writes.
 - **Fix the class, then guard it.** The previous fix patched two instances of
   the same bug. This one fixed all instances, repaired the data and added a
   lint rule that immediately found another.

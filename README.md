@@ -96,7 +96,10 @@ Requires Docker with Compose v2, Node.js 22+ and npm 10+.
 
 1. `cp .env.example .env`, then replace every placeholder secret
    (`BOOTSTRAP_TOKEN`, `ENCRYPTION_KEY_BASE64`, `JWT_SECRET`, and the database
-   and object-storage passwords).
+   and object-storage passwords). The example trusts `X-Forwarded-For`
+   (`APP_TRUSTED_PROXY=true`), which is right behind a reverse proxy. If
+   clients can reach port 3000 directly, firewall it, set
+   `PACKETCHAT_WEB_PORT=127.0.0.1:3000`, or set `APP_TRUSTED_PROXY=false`.
 2. `npm ci`
 3. `npm run compose:up`. On a machine without the pinned MinIO image, use
    `npm run compose:up:ci` (see the note below).

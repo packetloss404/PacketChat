@@ -54,8 +54,8 @@ The full stack and browser tests are covered in `docs/local-run.md` and
   with the next number, and never edit one that has shipped. The runner wraps
   each file in a transaction, so `CREATE INDEX CONCURRENTLY` is not available.
   Migrations must be safe on a live database or say otherwise in CHANGELOG.
-- **Ids from clients are validated before they reach SQL.** Use `isUuid` or
-  `idSchema` from `@packetchat/contracts`. A malformed uuid otherwise makes
+- **Ids from clients are validated before they reach SQL.** Use `isUuid` from
+  `@packetchat/contracts` (or `z.guid()` in a zod schema). A malformed uuid otherwise makes
   Postgres raise `22P02`, which surfaces as a 500.
 - **Outbound requests to user-supplied URLs use `publicOnlyFetch`** from
   `@packetchat/providers`. It checks addresses at connect time. Do not call

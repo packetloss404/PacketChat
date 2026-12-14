@@ -1,5 +1,5 @@
 import { authenticateRequest } from "@packetchat/auth";
-import { normalizeConversationSearch } from "@packetchat/contracts";
+import { isUuid, normalizeConversationSearch } from "@packetchat/contracts";
 import { getSql } from "@packetchat/db";
 import { jsonError, jsonOk } from "../../../lib/http";
 
@@ -39,6 +39,10 @@ export async function POST(request: Request) {
   const mode = body?.mode === "agent_test" ? "agent_test" : "chat";
   const temporary = Boolean(body?.temporary);
   const requestedProjectId = typeof body?.projectId === "string" && body.projectId.trim() ? body.projectId.trim() : null;
+
+  // A malformed id cannot name a project; answer like a missing one instead
+  // of letting the uuid cast fail with a 500.
+  if (requestedProjectId && !isUuid(requestedProjectId)) return jsonError("Project not found", 404);
 
   const sql = getSql();
   if (requestedProjectId) {

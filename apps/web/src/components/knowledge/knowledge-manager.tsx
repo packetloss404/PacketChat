@@ -471,7 +471,7 @@ export function KnowledgeManager() {
             {knowledgeBases.map((kb) => (
               <button className="knowledge-base-card" key={kb.id} type="button" aria-pressed={kb.id === selectedId} onClick={() => setSelectedId(kb.id)}>
                 <span className="knowledge-base-card__title">{kb.name}</span>
-                <span className="knowledge-base-card__meta">{kb.document_count ?? 0} docs</span>
+                <span className="knowledge-base-card__meta">{kb.document_count ?? 0} {(kb.document_count ?? 0) === 1 ? "doc" : "docs"}</span>
                 <StatusBadge>{kb.status}</StatusBadge>
               </button>
             ))}
@@ -491,7 +491,7 @@ export function KnowledgeManager() {
                     <p className="muted">{selectedKb.description || "No description"}</p>
                   </div>
                   <div className="knowledge-metric-row">
-                    <span><strong>{documents.length}</strong> documents</span>
+                    <span><strong>{documents.length}</strong> {documents.length === 1 ? "document" : "documents"}</span>
                     <span><strong>{readyDocuments}</strong> ready</span>
                     <span><strong>{processingDocuments}</strong> processing</span>
                     <span><strong>{failedDocuments}</strong> failed</span>

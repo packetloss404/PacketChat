@@ -134,7 +134,7 @@ scheduled for the next cycle.
 
 ### Done in 0.2.0
 
-- jsonb double-encoding fixed across 58 writes, with repair migration `0013`
+- jsonb double-encoding fixed across 60 writes, with repair migration `0013`
   and a lint guard.
 - DNS-rebinding SSRF closed with connect-time address checks.
 - X-Forwarded-For spoofing of rate limits closed; bootstrap rate limited and
