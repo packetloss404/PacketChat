@@ -39,5 +39,5 @@ export async function GET() {
   const checks: Record<string, string> = { database, redis, objectStorage };
   const ready = Object.values(checks).every((value) => value === "ok");
   if (!ready) return jsonError("PacketChat is not ready", 503, checks);
-  return jsonOk({ ok: true, checks });
+  return jsonOk({ ok: true, version: process.env.NEXT_PUBLIC_PACKETCHAT_VERSION ?? null, checks });
 }

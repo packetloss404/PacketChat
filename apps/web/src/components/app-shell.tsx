@@ -943,6 +943,9 @@ function UserFooter({ displayName, initials, onNavigate }: { displayName: string
           <footer className="user-pop__foot">
             <div className="user-pop__links">
               Fifty Eleven LLC © 2026
+              {process.env.NEXT_PUBLIC_PACKETCHAT_VERSION ? (
+                <span className="user-pop__version"> · v{process.env.NEXT_PUBLIC_PACKETCHAT_VERSION}</span>
+              ) : null}
             </div>
             <div className="user-pop__toggles">
 <button className="user-pop__chip" type="button" onClick={toggleTheme} aria-label="Toggle theme" title="Toggle theme">

@@ -1,3 +1,9 @@
+import { readFileSync } from "node:fs";
+
+// The release version, from this app's package.json, baked into the build so
+// the UI and /api/readyz can report which release is running.
+const { version } = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
+
 // Headers for every page and static asset. API responses set their own
 // (stricter) set in src/lib/http.ts, so they are excluded here to avoid sending
 // two values for the same header.
@@ -20,6 +26,9 @@ const pageSecurityHeaders = [
 const nextConfig = {
   output: "standalone",
   poweredByHeader: false,
+  env: {
+    NEXT_PUBLIC_PACKETCHAT_VERSION: version
+  },
   async headers() {
     return [{ source: "/((?!api/).*)", headers: pageSecurityHeaders }];
   },
