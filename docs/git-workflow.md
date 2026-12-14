@@ -6,7 +6,8 @@ Use this checklist for day-to-day changes and before opening a pull request.
 
 - Default branch: `main`
 - Remote origin: `git@github.com:packetloss404/PacketChat.git`
-- Feature work lands on short-lived branches (for example `codex/<topic>`) and merges into `main` via pull request.
+- Feature work lands on short-lived branches (for example `codex/<topic>` or `modernize/<topic>`) and merges into `main` via pull request.
+- Releases are annotated tags `vMAJOR.MINOR.PATCH` on the merged `main` commit, with a GitHub Release; see `docs/runbooks/release.md`.
 
 ## Ignored Secrets And Generated Files
 
@@ -28,7 +29,7 @@ Branch off an up-to-date `main`:
 ```shell
 git checkout main
 git pull --ff-only origin main
-git checkout -b codex/<short-topic>
+git checkout -b <agent-or-name>/<short-topic>
 ```
 
 ## Pre-Commit Verification
@@ -46,7 +47,7 @@ Run the production dependency audit before release branches or pilot/prod rollou
 npm run audit:prod
 ```
 
-As of the current hardening pass this audit gates high-severity production advisories. It currently reports one high advisory in `zod` (`GHSA-mrhx-c7xc-m3w5`, "Zod can exhaust memory while validating oversized constrained collections") whose only fix is `zod` 4, a breaking upgrade deliberately deferred; the Next.js and nodemailer advisories were cleared by a non-breaking dependency bump. Fix or document any new advisory before release.
+As of 0.2.0 this audit reports no production advisories (the zod 4, Next.js 15.5.29 and AWS SDK updates cleared the previous ones). Fix or document any new advisory before release.
 
 For Docker or deployment changes, validate the Compose file and application image targets:
 
@@ -97,7 +98,7 @@ git commit -m "feat: short description of the change"
 Push the branch and open a pull request against `main`:
 
 ```shell
-git push -u origin codex/<short-topic>
+git push -u origin <agent-or-name>/<short-topic>
 ```
 
 Keep `main` releasable: merge only after `npm run verify` passes and the relevant smoke/readiness checks in `docs/smoke-test.md` and `docs/release-readiness.md` are green for the change.
