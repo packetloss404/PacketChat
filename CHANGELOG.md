@@ -40,7 +40,7 @@ Rollback: restore the pre-upgrade Postgres backup and redeploy the previous imag
 - Client IPs come from the `X-Forwarded-For` entry the trusted proxy appended (`APP_TRUSTED_PROXY_HOPS`), not the client-supplied first entry; ports are stripped and non-IP values ignored, so a client can no longer pick a fresh rate-limit bucket per request.
 - Outbound address checks also block IPv6 transition ranges that embed an IPv4 target (NAT64, 6to4, Teredo, IPv4-compatible), the full `fe80::/10` link-local range and deprecated site-local `fec0::/10`.
 - `POST /api/admin/bootstrap` is rate limited and compares its token in constant time; staging refuses placeholder secrets.
-- Pages send `frame-ancestors 'self'`, `X-Frame-Options: SAMEORIGIN`, `nosniff`, `Referrer-Policy` and `Permissions-Policy`; JSON API requests that declare a body over 8 MiB (`Content-Length`) are rejected with `413`.
+- Pages send `frame-ancestors 'self'`, `X-Frame-Options: SAMEORIGIN`, `nosniff`, `Referrer-Policy` and `Permissions-Policy`; JSON API requests that declare a body over 8 MiB (`Content-Length`) are rejected with `413`, and chunked bodies are cut at the same 8 MiB (the route then rejects the truncated JSON with `400`).
 - Login spends the same argon2 work for unknown emails, removing a timing signal for account enumeration.
 - Provider requests cannot be switched back to following redirects by a caller; storage errors are logged instead of returned; the CI token is read-only.
 - Dependencies: zod 4 (clears GHSA-mrhx-c7xc-m3w5, the remaining high advisory), Next.js 15.5.29 (clears three moderate advisories), current AWS SDK (clears two fast-xml-parser advisories). `npm audit --omit=dev` reports 0 vulnerabilities.

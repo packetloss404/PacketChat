@@ -9,6 +9,10 @@ const refreshCookieName = "packetchat_refresh";
  * authenticated request could make the server buffer and parse an arbitrarily
  * large document. 8 MiB leaves room for a long chat history. The upload route
  * has its own, larger limit (see lib/upload-limits.ts).
+ *
+ * This check covers bodies that declare their length. A chunked body has none;
+ * for those, next.config.mjs sets middlewareClientMaxBodySize to the same
+ * 8 MiB, so the route receives a truncated body and rejects it with a 400.
  */
 export const MAX_API_BODY_BYTES = 8 * 1024 * 1024;
 

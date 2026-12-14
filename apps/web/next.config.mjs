@@ -29,6 +29,14 @@ const nextConfig = {
   env: {
     NEXT_PUBLIC_PACKETCHAT_VERSION: version
   },
+  experimental: {
+    // Next copies the body of every request middleware runs on and stops the
+    // copy at this size, so a body with no Content-Length (chunked) reaches the
+    // route truncated and fails JSON parsing with a 400. Matching the 8 MiB cap
+    // that middleware applies to declared lengths gives both kinds of request
+    // the same limit. The upload route is outside the middleware matcher.
+    middlewareClientMaxBodySize: 8 * 1024 * 1024
+  },
   async headers() {
     return [{ source: "/((?!api/).*)", headers: pageSecurityHeaders }];
   },
