@@ -3,6 +3,7 @@ import { getSql } from "@packetchat/db";
 import { getProviderAdapter, isUnsupportedModelDiscovery, type ProviderAccountRuntime, type ProviderModelSnapshot } from "@packetchat/providers";
 import { logger } from "@packetchat/observability";
 import type { ProviderSyncDeps, SyncableModel } from "./provider-sync";
+import type { JSONValue } from "postgres";
 
 type ProviderId = ProviderAccountRuntime["provider"];
 
@@ -113,12 +114,10 @@ async function upsertBindingsInDatabase(providerAccountId: string, models: Synca
 
   const sql = getSql();
   await sql.begin(async (tx) => {
-    // Serialise concurrent syncs for the same account. The bindings upsert is a
-    // read-then-insert and model_account_bindings has no unique constraint on
-    // (provider_account_id, model_catalog_id), so two jobs that both read before
-    // either commits would both insert and double every binding. Two producers
-    // now enqueue these and WORKER_CONCURRENCY defaults to 2, so the overlap is
-    // reachable. Same pattern as the bootstrap route.
+    // Serialise concurrent syncs for the same account (and the manual refresh
+    // route, which takes the same lock). The 0005 partial unique index on
+    // (provider_account_id, model_catalog_id) already prevents duplicate rows;
+    // the lock keeps each sync's read-then-write decisions from interleaving.
     await tx`select pg_advisory_xact_lock(hashtext(${`packetchat.provider-sync:${providerAccountId}`}))`;
 
     const accountRows = await tx<{ provider: ProviderId }[]>`
@@ -171,7 +170,7 @@ async function upsertBindingsInDatabase(providerAccountId: string, models: Synca
       await tx`
         update model_account_bindings
         set model_catalog_id = ${catalogId},
-            provider_model_ref = ${JSON.stringify({ id: update.model.id, displayName: update.model.displayName ?? update.model.id })}::jsonb,
+            provider_model_ref = ${tx.json({ id: update.model.id, displayName: update.model.displayName ?? update.model.id } as JSONValue)},
             updated_at = now()
         where id = ${update.bindingId}
       `;
@@ -186,7 +185,7 @@ async function upsertBindingsInDatabase(providerAccountId: string, models: Synca
       // leave enabled/capability_overrides alone so operator choices survive.
       await tx`
         insert into model_account_bindings (provider_account_id, model_catalog_id, provider_model_ref, enabled)
-        values (${providerAccountId}, ${catalogId}, ${JSON.stringify({ id: insert.id, displayName: insert.displayName ?? insert.id })}::jsonb, true)
+        values (${providerAccountId}, ${catalogId}, ${tx.json({ id: insert.id, displayName: insert.displayName ?? insert.id } as JSONValue)}, true)
         on conflict (provider_account_id, model_catalog_id) where model_catalog_id is not null
         do update set provider_model_ref = excluded.provider_model_ref, updated_at = now()
       `;

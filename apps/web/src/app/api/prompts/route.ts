@@ -1,6 +1,7 @@
 import { authenticateRequest } from "@packetchat/auth";
 import { getSql } from "@packetchat/db";
 import { jsonError, jsonOk } from "../../../lib/http";
+import type { JSONValue } from "postgres";
 
 function parseVariables(value: unknown) {
   if (value == null || value === "") return [];
@@ -63,13 +64,13 @@ export async function POST(request: Request) {
   const prompt = await sql.begin(async (tx) => {
     const templates = await tx`
       insert into prompt_templates (owner_user_id, name, description, body, variables)
-      values (${user.id}, ${name}, ${description}, ${promptBody}, ${JSON.stringify(variables)}::jsonb)
+      values (${user.id}, ${name}, ${description}, ${promptBody}, ${tx.json(variables as JSONValue)})
       returning id, name, description, body, variables, created_at, updated_at
     `;
 
     const versions = await tx`
       insert into prompt_versions (prompt_template_id, version_number, body, variables, change_summary)
-      values (${templates[0]!.id}, 1, ${promptBody}, ${JSON.stringify(variables)}::jsonb, 'Initial version')
+      values (${templates[0]!.id}, 1, ${promptBody}, ${tx.json(variables as JSONValue)}, 'Initial version')
       returning id, version_number
     `;
 

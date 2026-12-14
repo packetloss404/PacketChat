@@ -42,3 +42,6 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Generated TypeScript declaration maps
+*.d.ts.map

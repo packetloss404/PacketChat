@@ -1,5 +1,6 @@
 import postgres from "postgres";
 import { getConfig } from "@packetchat/config";
+import type { JSONValue } from "postgres";
 
 export type SqlClient = postgres.Sql;
 
@@ -60,7 +61,7 @@ export async function recordAuditEvent(input: {
       ${input.targetId ?? null},
       ${input.ipAddress ?? null},
       ${input.userAgent ?? null},
-      ${JSON.stringify(input.metadata ?? {})}::jsonb
+      ${sql.json((input.metadata ?? {}) as JSONValue)}
     )
   `;
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentRunJob } from "@packetchat/jobs";
-import { runAgentRunJob, type AgentRunClaim, type AgentRunContext, type AgentRunJobDeps } from "../src/agent-run";
+import { runAgentRunJob, WORKER_SHUTDOWN_MESSAGE, type AgentRunClaim, type AgentRunContext, type AgentRunJobDeps } from "../src/agent-run";
 
 const OWNER = "00000000-0000-0000-0000-0000000000aa";
 const CALLER = "00000000-0000-0000-0000-0000000000bb";
@@ -210,4 +210,22 @@ test("an incomplete payload fails loudly rather than executing something arbitra
     runAgentRunJob(undefined as unknown as AgentRunJob, deps, { maxRunMs: 60_000 }),
     /missing runId/
   );
+});
+
+test("worker shutdown aborts an in-flight run and records a cancelled outcome", async () => {
+  const shutdown = new AbortController();
+  const { deps, recorded } = makeDeps({
+    execute: ({ signal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        // Shutdown arrives while the provider call is still running.
+        setImmediate(() => shutdown.abort());
+      })
+  });
+
+  await assert.rejects(runAgentRunJob(job, deps, { maxRunMs: 60_000, shutdownSignal: shutdown.signal }), new RegExp(WORKER_SHUTDOWN_MESSAGE));
+
+  assert.equal(recorded.length, 1, "the conversation gets an answer instead of waiting on a stuck run");
+  assert.equal(recorded[0]?.status, "cancelled");
+  assert.match(recorded[0]?.text ?? "", /worker restarted/);
 });

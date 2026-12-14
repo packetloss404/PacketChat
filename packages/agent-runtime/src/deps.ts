@@ -1,12 +1,13 @@
 import { getSql } from "@packetchat/db";
 import { analyzeLocalText, rankLocalHybridResults } from "@packetchat/files";
-import { getProviderAdapter } from "@packetchat/providers";
+import { publicOnlyFetch, getProviderAdapter } from "@packetchat/providers";
 import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { snippetFor, textMessageContent } from "./helpers";
 import { getEnabledModelBindingForRuntime, getProviderAccountForRuntime } from "./provider-runtime";
 import { recordUsage } from "./usage";
 import type { AgentRunDeps, AgentRunStepInput, AgentSpec, KnowledgeResult, RunClaim, RunVersion } from "./types";
+import type { JSONValue } from "postgres";
 
 async function markRunRunning(runId: string) {
   const sql = getSql();
@@ -144,7 +145,7 @@ async function addRunEvent(runId: string, eventType: string, payload: Record<str
     await tx`select pg_advisory_xact_lock(hashtextextended(${'agent-run-event:' + runId}, 0))`;
     await tx`
       insert into agent_run_events (run_id, sequence_no, event_type, payload)
-      select ${runId}, coalesce(max(sequence_no), 0) + 1, ${eventType}, ${JSON.stringify(payload)}::jsonb
+      select ${runId}, coalesce(max(sequence_no), 0) + 1, ${eventType}, ${tx.json(payload as JSONValue)}
       from agent_run_events
       where run_id = ${runId}
     `;
@@ -161,8 +162,8 @@ async function addRunStep(input: AgentRunStepInput) {
       ${input.stepType},
       ${input.status},
       ${input.name},
-      ${JSON.stringify(input.input ?? {})}::jsonb,
-      ${JSON.stringify(input.output ?? {})}::jsonb,
+      ${sql.json((input.input ?? {}) as JSONValue)},
+      ${sql.json((input.output ?? {}) as JSONValue)},
       ${input.status === "running" ? null : new Date()}
     )
     returning id
@@ -174,7 +175,7 @@ async function completeStep(stepId: string | null, output: Record<string, unknow
   const sql = getSql();
   await sql`
     update agent_run_steps
-    set status = 'completed', output = ${JSON.stringify(output)}::jsonb, ended_at = now()
+    set status = 'completed', output = ${sql.json(output as JSONValue)}, ended_at = now()
     where id = ${stepId}
   `;
 }
@@ -183,7 +184,7 @@ async function failStep(stepId: string | null, message: string, status: "failed"
   const sql = getSql();
   await sql`
     update agent_run_steps
-    set status = ${status}, output = ${JSON.stringify({ error: message })}::jsonb, ended_at = now()
+    set status = ${status}, output = ${sql.json({ error: message } as JSONValue)}, ended_at = now()
     where id = ${stepId} and status = 'running'
   `;
 }
@@ -245,7 +246,7 @@ async function searchKnowledgeContext(input: { userId: string; runId: string; qu
 
   await sql`
     insert into retrieval_runs (owner_user_id, knowledge_base_id, query, results)
-    select ${input.userId}, kb_id, ${input.query}, ${JSON.stringify(results)}::jsonb
+    select ${input.userId}, kb_id, ${input.query}, ${sql.json(results as JSONValue)}
     from unnest(${input.knowledgeBaseIds}::uuid[]) as kb_id
   `;
 
@@ -321,7 +322,10 @@ const databaseDeps: AgentRunDeps = {
   streamChat: (account, request, options) => getProviderAdapter(account.provider).streamChat(account, request, options),
   recordUsage,
   resolveHost,
-  fetch: (url, init) => fetch(url, init)
+  // URL fetch and OpenAPI actions target user-supplied hosts: connect-time
+  // address checks stop a name that rebinds to a private address after the
+  // isBlockedHost pre-check.
+  fetch: (url, init) => publicOnlyFetch(url, init)
 };
 
 export function createAgentRunDeps(overrides: Partial<AgentRunDeps> = {}): AgentRunDeps {
@@ -396,8 +400,8 @@ export async function recordRunOutcome(input: {
         ${input.conversationId},
         ${input.userId},
         'assistant',
-        ${JSON.stringify(textMessageContent(input.text))}::jsonb,
-        ${JSON.stringify({ agentId: input.version.agent_id, agentName: input.version.agent_name, agentRunId: input.runId, agentMode: "single_pass_augmented", status: input.status })}::jsonb,
+        ${tx.json(textMessageContent(input.text) as JSONValue)},
+        ${tx.json({ agentId: input.version.agent_id, agentName: input.version.agent_name, agentRunId: input.runId, agentMode: "single_pass_augmented", status: input.status } as JSONValue)},
         ${parentMessageId}
       )
     `;

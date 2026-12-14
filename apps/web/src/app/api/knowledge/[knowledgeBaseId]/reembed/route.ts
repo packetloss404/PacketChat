@@ -8,6 +8,7 @@ import {
   parseLocalEmbedding
 } from "@packetchat/files";
 import { jsonError, jsonOk } from "../../../../../lib/http";
+import type { JSONValue } from "postgres";
 
 const MAX_REEMBED_LIMIT = 500;
 
@@ -91,12 +92,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ kno
       reasons[reason] = (reasons[reason] ?? 0) + 1;
       await tx`
         update knowledge_chunks
-        set embedding = ${JSON.stringify(createLocalEmbedding(chunk.content))}::jsonb,
-            metadata = metadata || ${JSON.stringify({
+        set embedding = ${tx.json(createLocalEmbedding(chunk.content) as JSONValue)},
+            metadata = metadata || ${tx.json({
               embeddingModel: LOCAL_EMBEDDING_MODEL,
               embeddingVersion: LOCAL_EMBEDDING_VERSION,
               embeddingRefreshedAt: refreshedAt
-            })}::jsonb
+            } as JSONValue)}
         where id = ${chunk.chunk_id}
       `;
       updated += 1;
@@ -106,11 +107,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ kno
     for (const documentId of touchedDocumentIds) {
       await tx`
         update knowledge_documents kd
-        set source_metadata = source_metadata || ${JSON.stringify({
+        set source_metadata = source_metadata || ${tx.json({
           embeddingModel: LOCAL_EMBEDDING_MODEL,
           embeddingVersion: LOCAL_EMBEDDING_VERSION,
           embeddingRefreshedAt: refreshedAt
-        })}::jsonb,
+        } as JSONValue)},
             updated_at = now()
         where kd.id = ${documentId}
           and not exists (

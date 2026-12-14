@@ -1,3 +1,4 @@
+import { logger } from "@packetchat/observability";
 import { authenticateRequest } from "@packetchat/auth";
 import { getSql } from "@packetchat/db";
 import { deleteObject } from "@packetchat/files";
@@ -65,9 +66,13 @@ export async function DELETE(request: Request, context: RouteContext) {
     try {
       await deleteObject(document.bucket, document.object_key);
     } catch (error) {
-      return jsonError("Object storage delete failed", 502, {
+      // The storage error names the bucket, endpoint and object key; keep it in
+      // the server log rather than handing it to the browser.
+      logger.error("Knowledge document object delete failed", {
+        documentId: document.id,
         error: error instanceof Error ? error.message : String(error)
       });
+      return jsonError("Object storage delete failed. Try again, or ask an administrator to check the storage service.", 502);
     }
   }
 

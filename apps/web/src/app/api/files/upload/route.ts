@@ -1,3 +1,4 @@
+import { isUuid } from "@packetchat/contracts";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
@@ -11,6 +12,7 @@ import { logger } from "@packetchat/observability";
 import { jsonError, jsonOk } from "../../../../lib/http";
 import { fileUploadRateLimit } from "../../../../lib/rate-limit";
 import { validateUploadContentLength } from "../../../../lib/upload-limits";
+import type { JSONValue } from "postgres";
 
 function safeFileName(name: string) {
   return name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 180) || "upload";
@@ -102,7 +104,7 @@ async function handleChatUpload(input: {
         ${file.type || null},
         ${file.size},
         ${extractedText ? "ready" : "uploaded"},
-        ${JSON.stringify(metadata)}::jsonb
+        ${sql.json(metadata as JSONValue)}
       )
       returning id
     `;
@@ -164,6 +166,7 @@ export async function POST(request: Request) {
   }
 
   if (typeof knowledgeBaseId !== "string" || !knowledgeBaseId) return jsonError("knowledgeBaseId is required", 400);
+  if (!isUuid(knowledgeBaseId)) return jsonError("Knowledge base not found", 404);
 
   const knowledgeBases = await sql<{ id: string }[]>`
     select id
@@ -204,7 +207,7 @@ export async function POST(request: Request) {
           ${file.type || null},
           ${file.size},
           'uploaded',
-          ${JSON.stringify({ purpose: "knowledge_upload", knowledgeBaseId })}::jsonb
+          ${tx.json({ purpose: "knowledge_upload", knowledgeBaseId })}
         )
         returning id
       `;
@@ -218,7 +221,7 @@ export async function POST(request: Request) {
           ${file.name || fileName},
           ${file.type || null},
           'queued',
-          ${JSON.stringify({ bucket: config.S3_BUCKET_UPLOADS, objectKey })}::jsonb
+          ${tx.json({ bucket: config.S3_BUCKET_UPLOADS, objectKey })}
         )
         returning id
       `;
@@ -257,7 +260,7 @@ export async function POST(request: Request) {
       await tx`
         update knowledge_documents
         set ingest_status = 'failed',
-            source_metadata = source_metadata || ${JSON.stringify({ error: message, failedAt: "enqueue" })}::jsonb,
+            source_metadata = source_metadata || ${tx.json({ error: message, failedAt: "enqueue" } as JSONValue)},
             updated_at = now()
         where id = ${rows.documentId}
           and owner_user_id = ${user.id}
@@ -265,7 +268,7 @@ export async function POST(request: Request) {
       await tx`
         update attachments
         set status = 'failed',
-            metadata = metadata || ${JSON.stringify({ error: message, failedAt: "enqueue" })}::jsonb
+            metadata = metadata || ${tx.json({ error: message, failedAt: "enqueue" } as JSONValue)}
         where id = ${rows.attachmentId}
           and owner_user_id = ${user.id}
       `;

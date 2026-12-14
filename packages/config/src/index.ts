@@ -26,6 +26,8 @@ const configSchema = z.object({
   APP_ENV: z.enum(["development", "test", "staging", "production"]).default("development"),
   APP_BASE_URL: z.string().url().default("http://localhost:3000"),
   APP_TRUSTED_PROXY: boolFromString.default(false),
+  /** Number of trusted reverse proxies in front of web; selects the X-Forwarded-For entry they appended. */
+  APP_TRUSTED_PROXY_HOPS: numberFromString(1),
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().min(1),
@@ -95,12 +97,18 @@ export function isProduction(config = getConfig()): boolean {
 }
 
 export function validateProductionConfig(config: PacketChatConfig): string[] {
-  if (config.APP_ENV !== "production") return [];
+  // Staging is a deployed environment too: a placeholder BOOTSTRAP_TOKEN there
+  // lets anyone claim the first admin account, and a placeholder encryption key
+  // protects nothing. The transport checks stay production-only so a staging
+  // host can still run over plain http behind a private network.
+  if (config.APP_ENV !== "production" && config.APP_ENV !== "staging") return [];
 
   const issues: string[] = [];
-  const baseUrl = new URL(config.APP_BASE_URL);
-  if (baseUrl.protocol !== "https:") issues.push("APP_BASE_URL must use https in production");
-  if (!config.COOKIE_SECURE) issues.push("COOKIE_SECURE must be true in production");
+  if (config.APP_ENV === "production") {
+    const baseUrl = new URL(config.APP_BASE_URL);
+    if (baseUrl.protocol !== "https:") issues.push("APP_BASE_URL must use https in production");
+    if (!config.COOKIE_SECURE) issues.push("COOKIE_SECURE must be true in production");
+  }
 
   for (const [key, value] of Object.entries({
     BOOTSTRAP_TOKEN: config.BOOTSTRAP_TOKEN,
@@ -109,7 +117,7 @@ export function validateProductionConfig(config: PacketChatConfig): string[] {
     S3_ACCESS_KEY: config.S3_ACCESS_KEY,
     S3_SECRET_KEY: config.S3_SECRET_KEY
   })) {
-    if (isPlaceholderSecret(value)) issues.push(`${key} must not use a placeholder or development value in production`);
+    if (isPlaceholderSecret(value)) issues.push(`${key} must not use a placeholder or development value in ${config.APP_ENV}`);
   }
 
   return issues;

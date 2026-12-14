@@ -1,6 +1,8 @@
 import type { ProviderId, StreamEvent } from "@packetchat/contracts";
+import { lookup as lookupCallback, type LookupAddress } from "node:dns";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { Agent, fetch as undiciFetch } from "undici";
 
 export const MODEL_LIST_TIMEOUT_MS = 15_000;
 export const STREAM_CONNECT_TIMEOUT_MS = 30_000;
@@ -94,10 +96,18 @@ function isBlockedIpv6(address: string) {
   return (
     normalized === "::" ||
     normalized === "::1" ||
-    normalized.startsWith("fe80:") ||
+    // fe80::/10 link-local and the deprecated fec0::/10 site-local range.
+    /^fe[89a-f]/.test(normalized) ||
     normalized.startsWith("fc") ||
     normalized.startsWith("fd") ||
-    normalized.startsWith("ff")
+    normalized.startsWith("ff") ||
+    // Transition ranges that route to an embedded IPv4 address, so a private
+    // IPv4 target can hide behind them: NAT64 (64:ff9b::/96, 64:ff9b:1::/48),
+    // 6to4 (2002::/16) and Teredo (2001:0::/32).
+    normalized.startsWith("64:ff9b:") ||
+    normalized.startsWith("2002:") ||
+    normalized.startsWith("2001:0:") ||
+    normalized.startsWith("2001::")
   );
 }
 
@@ -108,7 +118,9 @@ function isBlockedIpv6(address: string) {
 function ipv4FromMappedIpv6(normalized: string): string | null {
   const dotted = normalized.match(/^(?:0:0:0:0:0:ffff:|::ffff:|::)(\d{1,3}(?:\.\d{1,3}){3})$/);
   if (dotted) return dotted[1] ?? null;
-  const hex = normalized.match(/^(?:0:0:0:0:0:ffff:|::ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  // `::` alone is the deprecated IPv4-compatible form; the URL parser rewrites
+  // `[::127.0.0.1]` to `::7f00:1`.
+  const hex = normalized.match(/^(?:0:0:0:0:0:ffff:|::ffff:|::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
   if (hex) {
     const high = Number.parseInt(hex[1]!, 16);
     const low = Number.parseInt(hex[2]!, 16);
@@ -259,6 +271,83 @@ export async function assertSafePublicOutboundUrl(rawUrl: string): Promise<Publi
   return validation;
 }
 
+export class PublicOnlyFetchError extends Error {
+  readonly code = "outbound_address_blocked";
+  constructor() {
+    super("Outbound request blocked: the host resolves to a loopback, private, link-local, or reserved address.");
+    this.name = "PublicOnlyFetchError";
+  }
+}
+
+type LookupOptions = { all?: boolean; family?: number | string; hints?: number };
+type LookupCallback = (error: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void;
+
+/**
+ * DNS lookup used at connect time by `publicOnlyFetch`. Validating a URL and
+ * then calling fetch resolves the name twice, so a host with a short TTL can
+ * answer the check with a public address and the connection with a private
+ * one (DNS rebinding). Checking the addresses the socket is about to use
+ * closes that gap: whatever the name resolves to at connect time is what is
+ * checked.
+ */
+export function publicOnlyLookup(hostname: string, options: LookupOptions, callback: LookupCallback) {
+  lookupCallback(hostname, { family: options.family as number | undefined, hints: options.hints, all: true, verbatim: true }, (error, addresses) => {
+    if (error) {
+      callback(error, "", 0);
+      return;
+    }
+    const records = addresses as LookupAddress[];
+    if (records.length === 0 || records.some((record) => isBlockedAddress(record.address))) {
+      callback(Object.assign(new PublicOnlyFetchError(), { errno: undefined }) as NodeJS.ErrnoException, "", 0);
+      return;
+    }
+    if (options.all) callback(null, records);
+    else callback(null, records[0]!.address, records[0]!.family);
+  });
+}
+
+let publicOnlyAgent: Agent | undefined;
+let transportOverride: ((input: string, init: RequestInit) => Promise<Response>) | null = null;
+
+/**
+ * Test seam: replaces the network transport behind publicOnlyFetch (the
+ * literal-address checks still run). Pass null to restore the real transport.
+ * Production code never calls this.
+ */
+export function setPublicOnlyFetchTransportForTests(transport: typeof transportOverride) {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("setPublicOnlyFetchTransportForTests is not available in production");
+  }
+  transportOverride = transport;
+}
+
+function getPublicOnlyAgent() {
+  publicOnlyAgent ??= new Agent({ connect: { lookup: publicOnlyLookup as never } });
+  return publicOnlyAgent;
+}
+
+/**
+ * `fetch` for URLs that a user (not an operator) controls: agent URL fetch,
+ * OpenAPI actions, and PacketAgent calls and callbacks. Every connection is
+ * checked against the blocked address ranges at the moment it is made, and a
+ * literal IP host is checked before the request. Redirects are never followed;
+ * callers that pass `redirect: "manual"` see the 3xx themselves.
+ */
+export async function publicOnlyFetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
+  const url = new URL(input);
+  const hostname = addressForCheck(url.hostname);
+  if (isLoopbackHostname(hostname) || (isIP(hostname) && isBlockedAddress(hostname))) {
+    throw new PublicOnlyFetchError();
+  }
+  if (transportOverride) return transportOverride(url.toString(), { ...init, redirect: "manual" });
+  const response = await undiciFetch(url, {
+    ...(init as Record<string, unknown>),
+    redirect: init.redirect === "follow" ? "manual" : (init.redirect ?? "manual"),
+    dispatcher: getPublicOnlyAgent()
+  } as never);
+  return response as unknown as Response;
+}
+
 export async function providerBaseUrlForRequest(provider: ProviderId, defaultBaseUrl: string, rawBaseUrl: string | null | undefined) {
   if (!rawBaseUrl?.trim()) return defaultBaseUrl.replace(/\/$/, "");
   const safeBaseUrl = await assertSafeProviderBaseUrl(provider, rawBaseUrl);
@@ -326,7 +415,9 @@ export async function fetchWithTimeout(
     : timeoutController.signal;
 
   try {
-    return await fetch(input, { redirect: "error", ...init, signal });
+    // `redirect` is spread last so a caller's init cannot switch following back
+    // on: a provider redirect must never carry the API key to another host.
+    return await fetch(input, { ...init, redirect: "error", signal });
   } catch (error) {
     if (timedOut && isAbortLike(error)) {
       throw new ProviderFetchError({

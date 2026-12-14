@@ -3,6 +3,7 @@ import { authenticateRequest } from "@packetchat/auth";
 import { getSql } from "@packetchat/db";
 import { getAgentAccess } from "../../../../../lib/agent-access";
 import { jsonError, jsonOk } from "../../../../../lib/http";
+import type { JSONValue } from "postgres";
 
 type RouteContext = { params: Promise<{ agentId: string }> };
 
@@ -46,7 +47,7 @@ export async function POST(request: Request, context: RouteContext) {
     `;
     const versions = await tx<{ id: string; version_number: number }[]>`
       insert into agent_versions (agent_id, owner_user_id, version_number, spec, manifest, content_hash, change_summary)
-      values (${agentId}, ${user.id}, ${versionRows[0]!.next_version}, ${JSON.stringify(spec)}::jsonb, ${JSON.stringify(manifest)}::jsonb, ${contentHash}, ${changeSummary})
+      values (${agentId}, ${user.id}, ${versionRows[0]!.next_version}, ${tx.json(spec as JSONValue)}, ${tx.json(manifest as JSONValue)}, ${contentHash}, ${changeSummary})
       returning id, version_number
     `;
     await tx`

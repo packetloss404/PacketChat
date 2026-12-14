@@ -817,10 +817,28 @@ export default function AgentsPage() {
     }
     setIsBusy(true);
     try {
-      await request<{ agentId: string }>("/api/agents", {
+      // Read the source draft first so a failure leaves no half-made copy.
+      const source = await request<{ draft: { spec?: Record<string, unknown> } }>(`/api/agents/${encodeURIComponent(agent.id)}/draft`);
+      const name = `Copy of ${agent.name}`;
+      const created = await request<{ agentId: string }>("/api/agents", {
         method: "POST",
-        body: JSON.stringify({ name: `Copy of ${agent.name}`, description: agent.description ?? "" })
+        body: JSON.stringify({ name, description: agent.description ?? "" })
       });
+      // Creating an agent only seeds a default spec; carry over instructions,
+      // model, tools, knowledge and actions so the copy behaves like the source.
+      // If that fails, remove the half-made copy rather than leave an agent
+      // with a default spec behind a success-looking list.
+      if (source.draft?.spec) {
+        try {
+          await request(`/api/agents/${encodeURIComponent(created.agentId)}/draft`, {
+            method: "PATCH",
+            body: JSON.stringify({ name, description: agent.description ?? "", spec: { ...source.draft.spec, name } })
+          });
+        } catch (copyError) {
+          await request(`/api/agents/${encodeURIComponent(created.agentId)}`, { method: "DELETE" }).catch(() => undefined);
+          throw copyError;
+        }
+      }
       await loadAgents();
       toast({ message: `Duplicated ${agent.name}.`, variant: "success" });
     } catch (error) {
@@ -1516,6 +1534,7 @@ export default function AgentsPage() {
                         Use custom artifact prompt only
                       </label>
                       <textarea
+                        aria-label="Artifact instructions"
                         value={draft.spec.artifacts?.instructions ?? ""}
                         onChange={(event) => updateSpec({ artifacts: { ...draft.spec.artifacts, instructions: event.target.value } })}
                         rows={6}

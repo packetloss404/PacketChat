@@ -4,6 +4,7 @@ import { requireAdminOrJson } from "../../../../../lib/admin-auth";
 import { jsonError, jsonOk } from "../../../../../lib/http";
 import { resolveProviderAccountOrJson } from "../../../../../lib/providers";
 import { providerRateLimit } from "../../../../../lib/rate-limit";
+import type { JSONValue } from "postgres";
 
 function toJsonValue(value: unknown) {
   return JSON.parse(JSON.stringify(value));
@@ -71,16 +72,24 @@ export async function POST(request: Request, context: { params: Promise<{ provid
   }
 
   await sql.begin(async (tx) => {
-    // Same lock the worker's provider sync takes. Both write bindings for this
-    // account with a read-then-insert, and model_account_bindings has no unique
-    // constraint, so without a shared lock a concurrent sync doubles every row.
+    // Same lock the worker's provider sync takes, so a manual refresh and a
+    // background sync for this account apply their read-then-write in turn
+    // rather than interleaving (the 0005 unique index stops duplicate rows, the
+    // lock keeps the enabled/disabled decisions consistent).
     await tx`select pg_advisory_xact_lock(hashtext(${`packetchat.provider-sync:${String(body.providerAccountId)}`}))`;
 
+    // Retire bindings the provider no longer reports. They are marked
+    // `retiredBySync` so the refresh that sees the model again turns it back
+    // on; a binding an admin disabled carries no marker and stays off. An empty
+    // listing retires nothing: it is far more likely a provider-side problem
+    // than every model disappearing, and acting on it would switch off every
+    // model at once.
     const discoveredModelIds = [...new Set(models.map((model) => model.id))];
     if (discoveredModelIds.length > 0) {
       await tx`
         update model_account_bindings mab
         set enabled = false,
+            provider_model_ref = coalesce(mab.provider_model_ref, '{}'::jsonb) || ${tx.json({ retiredBySync: true })},
             updated_at = now()
         where mab.provider_account_id = ${String(body.providerAccountId)}
           and mab.enabled = true
@@ -91,20 +100,12 @@ export async function POST(request: Request, context: { params: Promise<{ provid
             mab.provider_model_ref->>'deployment'
           ) <> all(${discoveredModelIds})
       `;
-    } else {
-      await tx`
-        update model_account_bindings
-        set enabled = false,
-            updated_at = now()
-        where provider_account_id = ${String(body.providerAccountId)}
-          and enabled = true
-      `;
     }
 
     for (const model of models) {
       const catalogRows = await tx<{ id: string }[]>`
         insert into model_catalog (provider, vendor_model_id, display_name, raw_metadata, updated_at)
-        values (${runtimeAccount.provider}, ${model.id}, ${model.displayName}, ${JSON.stringify(toJsonValue(model.raw ?? {}))}::jsonb, now())
+        values (${runtimeAccount.provider}, ${model.id}, ${model.displayName}, ${tx.json(toJsonValue(model.raw ?? {}) as JSONValue)}, now())
         on conflict (provider, vendor_model_id) do update set
           display_name = excluded.display_name,
           raw_metadata = excluded.raw_metadata,
@@ -120,19 +121,24 @@ export async function POST(request: Request, context: { params: Promise<{ provid
         limit 1
       `;
       if (bindingRows[0]) {
+        // Keep the binding's enabled flag, except for a binding this route
+        // retired earlier because the provider stopped listing it: that one is
+        // turned back on now that the model is reported again. An admin who
+        // disabled the model (per-binding toggle) leaves no marker, so a
+        // refresh never re-enables it.
         await tx`
           update model_account_bindings
-          set provider_model_ref = ${JSON.stringify({ id: model.id, displayName: model.displayName })}::jsonb,
-              enabled = true,
+          set provider_model_ref = ${tx.json({ id: model.id, displayName: model.displayName } as JSONValue)},
+              enabled = case when provider_model_ref->>'retiredBySync' = 'true' then true else enabled end,
               updated_at = now()
           where id = ${bindingRows[0].id}
         `;
       } else {
         await tx`
           insert into model_account_bindings (provider_account_id, model_catalog_id, provider_model_ref)
-          values (${String(body.providerAccountId)}, ${catalogId}, ${JSON.stringify({ id: model.id, displayName: model.displayName })}::jsonb)
+          values (${String(body.providerAccountId)}, ${catalogId}, ${tx.json({ id: model.id, displayName: model.displayName } as JSONValue)})
           on conflict (provider_account_id, model_catalog_id) where model_catalog_id is not null
-          do update set provider_model_ref = excluded.provider_model_ref, enabled = true, updated_at = now()
+          do update set provider_model_ref = excluded.provider_model_ref, updated_at = now()
         `;
       }
     }

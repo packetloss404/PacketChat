@@ -64,8 +64,39 @@ test("requestIp ignores forwarded addresses unless proxy trust is enabled", () =
   process.env.APP_TRUSTED_PROXY = "false";
   assert.equal(requestIp(request), null);
 
+  // One trusted proxy: the entry it appended (the right-most) is the client.
   process.env.APP_TRUSTED_PROXY = "true";
+  assert.equal(requestIp(request), "10.0.0.5");
+
+  // Two trusted proxies: skip the one the inner proxy appended.
+  process.env.APP_TRUSTED_PROXY_HOPS = "2";
   assert.equal(requestIp(request), "203.0.113.10");
+});
+
+test("requestIp cannot be steered by a client-supplied X-Forwarded-For prefix", () => {
+  process.env.APP_TRUSTED_PROXY = "true";
+  process.env.APP_TRUSTED_PROXY_HOPS = "1";
+  // The client sends a forged value; the proxy appends the real peer address.
+  const forged = new Request("http://packetchat.test", { headers: { "x-forwarded-for": "1.2.3.4, 198.51.100.7" } });
+  const another = new Request("http://packetchat.test", { headers: { "x-forwarded-for": "5.6.7.8, 198.51.100.7" } });
+  assert.equal(requestIp(forged), "198.51.100.7");
+  assert.equal(requestIp(another), "198.51.100.7", "rotating the forged prefix must not change the rate-limit key");
+
+  // Ports appended by some proxies are dropped, so they cannot split buckets.
+  const withPort = new Request("http://packetchat.test", { headers: { "x-forwarded-for": "1.2.3.4, 198.51.100.7:50123" } });
+  assert.equal(requestIp(withPort), "198.51.100.7");
+  const v6WithPort = new Request("http://packetchat.test", { headers: { "x-forwarded-for": "[2001:db8::7]:443" } });
+  assert.equal(requestIp(v6WithPort), "2001:db8::7");
+
+  // A non-address entry, or fewer entries than trusted proxies, is not trusted.
+  assert.equal(requestIp(new Request("http://packetchat.test", { headers: { "x-forwarded-for": "not-an-ip" } })), null);
+  process.env.APP_TRUSTED_PROXY_HOPS = "2";
+  assert.equal(requestIp(new Request("http://packetchat.test", { headers: { "x-forwarded-for": "198.51.100.7" } })), null);
+  process.env.APP_TRUSTED_PROXY_HOPS = "1";
+
+  // No forwarded header falls back to X-Real-IP.
+  const realIpOnly = new Request("http://packetchat.test", { headers: { "x-real-ip": "198.51.100.8" } });
+  assert.equal(requestIp(realIpOnly), "198.51.100.8");
 });
 
 test("CSRF validation requires matching cookie and header tokens", () => {

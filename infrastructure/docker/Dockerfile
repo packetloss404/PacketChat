@@ -24,7 +24,9 @@ RUN for name in agent-runtime auth config contracts db files jobs observability 
   && mkdir -p packages/db/dist/migrations \
   && cp packages/db/src/migrations/*.sql packages/db/dist/migrations/ \
   && node scripts/fix-dist-imports.mjs
-RUN node -e "const fs=require('fs'); const names=['agent-runtime','auth','config','contracts','db','files','jobs','observability','providers']; for (const name of names) { const path='packages/'+name+'/package.json'; const pkg=JSON.parse(fs.readFileSync(path,'utf8')); pkg.exports={'.':'./dist/index.js'}; fs.writeFileSync(path, JSON.stringify(pkg, null, 2)+'\n'); }"
+# Point every package export at its compiled file, keeping subpath exports
+# (for example @packetchat/contracts/chat-tree): ./src/x.ts -> ./dist/x.js.
+RUN node -e "const fs=require('fs'); const names=['agent-runtime','auth','config','contracts','db','files','jobs','observability','providers']; for (const name of names) { const path='packages/'+name+'/package.json'; const pkg=JSON.parse(fs.readFileSync(path,'utf8')); const source=typeof pkg.exports==='object'&&pkg.exports?pkg.exports:{'.':'./src/index.ts'}; pkg.exports=Object.fromEntries(Object.entries(source).map(([key,value])=>[key,String(value).replace(/^\\.\\/src\\//,'./dist/').replace(/\\.ts$/,'.js')])); fs.writeFileSync(path, JSON.stringify(pkg, null, 2)+'\\n'); }"
 
 FROM js-builder AS web-builder
 RUN npm run build -w @packetchat/web
@@ -43,7 +45,8 @@ COPY --from=web-builder /app/scripts ./scripts
 WORKDIR /app/apps/web
 EXPOSE 3000
 USER node
-CMD ["npm", "run", "start"]
+# Run next directly rather than through npm so SIGTERM reaches the server.
+CMD ["node", "/app/node_modules/next/dist/bin/next", "start", "-H", "0.0.0.0"]
 
 FROM base AS worker
 ENV NODE_ENV=production

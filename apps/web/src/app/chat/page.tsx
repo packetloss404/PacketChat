@@ -1,13 +1,17 @@
 "use client";
 
-import { FormEvent, type KeyboardEvent as ReactKeyboardEvent, Suspense, type CSSProperties, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { FormEvent, type KeyboardEvent as ReactKeyboardEvent, Suspense, type CSSProperties, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { buildActivePath, type ChatTreeMessage, type ProviderId } from "@packetchat/contracts";
+// The zod-free subpath: the package root builds zod schemas at import time,
+// which would add the whole validator to this client bundle.
+import { buildActivePath, type ChatTreeMessage } from "@packetchat/contracts/chat-tree";
+import type { ProviderId } from "@packetchat/contracts";
 import { getAccessToken } from "../../lib/auth-client";
 import { apiClient, type ChatAttachmentUpload, type ChatRequestBody, type Conversation, type ConversationMessage, type ProviderAccount, type ProviderModelBinding } from "../../lib/api-client";
 import { Icon } from "../../components/icons";
 import { useToast } from "../../components/ui";
+import { useAuth } from "../../components/auth-provider";
 import { renderMarkdown } from "../../lib/markdown";
 import {
   artifactKindLabel,
@@ -258,6 +262,9 @@ function persistBookmarkSet(set: Set<string>) {
   }
 }
 
+/** Dispatched by the left rail after it deletes or archives a conversation. */
+const CONVERSATION_REMOVED_EVENT = "packetchat:conversation-removed";
+
 function replaceConversationUrl(conversationId: string) {
   if (typeof window === "undefined") return;
   const nextUrl = `/chat?conversation=${encodeURIComponent(conversationId)}`;
@@ -325,6 +332,7 @@ const BranchNextGlyph = () => (
 
 function ChatPage() {
   const toast = useToast();
+  const isAdmin = useAuth().user?.role === "admin";
   const searchParams = useSearchParams();
   const conversationParam = searchParams.get("conversation");
   const [accounts, setAccounts] = useState<ProviderAccount[]>([]);
@@ -359,9 +367,16 @@ function ChatPage() {
   const [isUploading, setIsUploading] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  // Pending requestAnimationFrame that applies buffered stream deltas.
+  const deltaFrameRef = useRef<number | null>(null);
+  // Bumped whenever the page leaves the conversation a turn belongs to.
+  const turnGenerationRef = useRef(0);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // The composer stays editable while a reply streams (sendMessage refuses a
+  // second send), so focus is not dropped to <body> on every turn.
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   const selectedAccount = useMemo(() => accounts.find((account) => account.id === accountId), [accountId, accounts]);
   const selectedModelBindings = useMemo(
@@ -447,11 +462,51 @@ function ChatPage() {
     }
   }, []);
 
+  // Clears the open conversation so the next message starts a new chat. Used
+  // when "New chat" navigates from `/chat?conversation=X` to `/chat` (the page
+  // is not remounted, so its state would otherwise survive and the next send
+  // would land in the old conversation) and when the open chat is deleted or
+  // archived from the rail.
+  const resetToNewChat = useCallback(() => {
+    turnGenerationRef.current += 1;
+    abortRef.current?.abort();
+    setMessages([]);
+    setActiveLeafId(null);
+    setConversationId("");
+    setActiveAgent(null);
+    setUsageByMessage({});
+    setEditingUserId(null);
+    setStatus("");
+  }, []);
+
+  const previousConversationParamRef = useRef<string | null>(conversationParam);
+  useEffect(() => {
+    const previous = previousConversationParamRef.current;
+    previousConversationParamRef.current = conversationParam;
+    if (previous && !conversationParam) resetToNewChat();
+  }, [conversationParam, resetToNewChat]);
+
+  useEffect(() => {
+    const onRemoved = (event: Event) => {
+      const removedId = (event as CustomEvent<{ id?: string }>).detail?.id;
+      if (!removedId || removedId !== conversationId) return;
+      resetToNewChat();
+      if (typeof window !== "undefined" && window.location.search.includes("conversation=")) {
+        window.history.replaceState(null, "", "/chat");
+      }
+    };
+    window.addEventListener(CONVERSATION_REMOVED_EVENT, onRemoved);
+    return () => window.removeEventListener(CONVERSATION_REMOVED_EVENT, onRemoved);
+  }, [conversationId, resetToNewChat]);
+
   // Reload whenever the `?conversation=` query changes, including client-side
   // navigation between two conversations (which does not remount this page).
   useEffect(() => {
     if (!conversationParam || conversationParam === conversationId) return;
     if (!token()) return;
+    // Switching chats abandons any turn still settling in the previous one.
+    turnGenerationRef.current += 1;
+    abortRef.current?.abort();
     void loadConversation(conversationParam).catch((error) => {
       setStatus(error instanceof Error ? error.message : "Conversation link could not be loaded.");
     });
@@ -618,9 +673,9 @@ function ChatPage() {
             (binding) => binding.provider_account_id === defaultAccount.id && binding.model
           );
           setModel(defaultBinding?.model ?? "");
-        } else {
-          setStatus("No models configured yet.");
         }
+        // With no account the composer's setup notice already says so; a
+        // second status line under it repeated the same sentence.
       } catch (error) {
         if (!cancelled) setStatus(error instanceof Error ? error.message : String(error));
       } finally {
@@ -721,6 +776,28 @@ function ChatPage() {
 
     const abortController = new AbortController();
     abortRef.current = abortController;
+    // Leaving this conversation (New chat, switching chats, deleting or
+    // archiving it) bumps the generation. Every state or URL write below goes
+    // through these guards, so a turn that is still settling cannot pull the
+    // old conversation back into the page the user has moved to.
+    const generation = turnGenerationRef.current;
+    const isCurrent = () => turnGenerationRef.current === generation;
+    const guarded = <Args extends unknown[]>(write: (...args: Args) => void) => (...args: Args) => {
+      if (isCurrent()) write(...args);
+    };
+    const setMessagesForTurn = guarded(setMessages);
+    const setActiveLeafIdForTurn = guarded(setActiveLeafId);
+    const setConversationIdForTurn = guarded(setConversationId);
+    const setStatusForTurn = guarded(setStatus);
+    const setUsageForTurn = guarded(setUsageByMessage);
+    const setAnnouncementForTurn = guarded(setLiveAnnouncement);
+    const replaceUrlForTurn = guarded(replaceConversationUrl);
+    const loadTreeForTurn = async (treeConversationId: string) => {
+      const payload = await apiClient.conversations.messages(treeConversationId);
+      if (!isCurrent()) return;
+      setMessages(toChatMessages(payload.messages ?? []));
+      setActiveLeafId(payload.activeLeafMessageId ?? null);
+    };
 
     let assistantId = assistantTempId;
     let userId = userTempId;
@@ -731,8 +808,8 @@ function ChatPage() {
     // Drops the optimistic user/assistant nodes and restores the pre-send leaf.
     const discardOptimistic = () => {
       const localIds = new Set([assistantTempId, userTempId].filter((id): id is string => Boolean(id)));
-      setMessages((current) => current.filter((item) => !localIds.has(item.id)));
-      setActiveLeafId(previousActiveLeafId);
+      setMessagesForTurn((current) => current.filter((item) => !localIds.has(item.id)));
+      setActiveLeafIdForTurn(previousActiveLeafId);
     };
 
     const notifyConversationsChanged = () => {
@@ -747,25 +824,25 @@ function ChatPage() {
           inputText: request.kind === "regenerate" ? "" : request.content,
           conversationId: conversationId || undefined,
           conversation: true
-        }) as { outputText?: string; error?: string; status?: string; conversationId?: string };
+        }, { signal: abortController.signal }) as { outputText?: string; error?: string; status?: string; conversationId?: string };
         if (payload.error) throw new Error(payload.error);
         if (payload.conversationId) {
           streamConversationId = payload.conversationId;
-          setConversationId(payload.conversationId);
-          replaceConversationUrl(payload.conversationId);
+          setConversationIdForTurn(payload.conversationId);
+          replaceUrlForTurn(payload.conversationId);
           notifyConversationsChanged();
         }
         const outputText = payload.outputText ?? "";
-        setMessages((current) => current.map((message) => (message.id === assistantId ? { ...message, content: outputText } : message)));
-        setLiveAnnouncement(announcement(outputText));
+        setMessagesForTurn((current) => current.map((message) => (message.id === assistantId ? { ...message, content: outputText } : message)));
+        setAnnouncementForTurn(announcement(outputText));
         if (streamConversationId) {
-          await loadTree(streamConversationId).catch(() => undefined);
+          await loadTreeForTurn(streamConversationId).catch(() => undefined);
         } else {
           // No conversation was persisted, so the optimistic `local-*` nodes can
           // never be reconciled. Drop them instead of leaving a bogus parent id.
           discardOptimistic();
         }
-        await loadConversations().catch(() => undefined);
+        if (isCurrent()) await loadConversations().catch(() => undefined);
         return;
       }
 
@@ -809,6 +886,33 @@ function ChatPage() {
       const decoder = new TextDecoder();
       let buffer = "";
 
+      // Providers send roughly one token per event. Applying each one as its own
+      // state update re-rendered and re-parsed the whole transcript per token,
+      // so deltas are buffered and applied at most once per animation frame.
+      // The buffer is flushed before any event that changes which message it
+      // belongs to, and once the stream ends.
+      let pendingDelta = "";
+      const flushDelta = () => {
+        if (deltaFrameRef.current !== null) {
+          cancelAnimationFrame(deltaFrameRef.current);
+          deltaFrameRef.current = null;
+        }
+        if (!pendingDelta) return;
+        const text = pendingDelta;
+        const targetId = assistantId;
+        pendingDelta = "";
+        setMessagesForTurn((current) => current.map((message) => (message.id === targetId ? { ...message, content: message.content + text } : message)));
+      };
+      const queueDelta = (text: string) => {
+        pendingDelta += text;
+        if (deltaFrameRef.current === null) {
+          deltaFrameRef.current = requestAnimationFrame(() => {
+            deltaFrameRef.current = null;
+            flushDelta();
+          });
+        }
+      };
+
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -826,28 +930,28 @@ function ChatPage() {
               continue;
             }
 
+            if (streamEvent.type !== "text_delta") flushDelta();
+
             if (streamEvent.type === "conversation") {
               conversationEventReceived = true;
               streamConversationId = streamEvent.conversationId;
-              setConversationId(streamEvent.conversationId);
-              replaceConversationUrl(streamEvent.conversationId);
+              setConversationIdForTurn(streamEvent.conversationId);
+              replaceUrlForTurn(streamEvent.conversationId);
               notifyConversationsChanged();
               const idMap = new Map<string, string>();
               if (userId) idMap.set(userId, streamEvent.userMessageId);
               idMap.set(assistantId, streamEvent.assistantMessageId);
-              setMessages((current) => current.map((message) => ({
+              setMessagesForTurn((current) => current.map((message) => ({
                 ...message,
                 id: idMap.get(message.id) ?? message.id,
                 parentMessageId: message.parentMessageId ? (idMap.get(message.parentMessageId) ?? message.parentMessageId) : message.parentMessageId
               })));
-              setActiveLeafId((current) => (current ? idMap.get(current) ?? current : current));
+              setActiveLeafIdForTurn((current) => (current ? idMap.get(current) ?? current : current));
               userId = streamEvent.userMessageId;
               assistantId = streamEvent.assistantMessageId;
             }
 
-            if (streamEvent.type === "text_delta") {
-              setMessages((current) => current.map((message) => (message.id === assistantId ? { ...message, content: message.content + streamEvent.text } : message)));
-            }
+            if (streamEvent.type === "text_delta") queueDelta(streamEvent.text);
 
             if (streamEvent.type === "message_end") {
               if (streamEvent.usage) {
@@ -856,13 +960,13 @@ function ChatPage() {
                   outputTokens: streamEvent.usage.outputTokens
                 };
                 const capturedId = assistantId;
-                setUsageByMessage((current) => ({ ...current, [capturedId]: capturedUsage }));
+                setUsageForTurn((current) => ({ ...current, [capturedId]: capturedUsage }));
               }
-              setStatus("");
+              setStatusForTurn("");
             }
 
             if (streamEvent.type === "conversation_updated") {
-              if (streamEvent.activeLeafMessageId) setActiveLeafId(streamEvent.activeLeafMessageId);
+              if (streamEvent.activeLeafMessageId) setActiveLeafIdForTurn(streamEvent.activeLeafMessageId);
             }
 
             if (streamEvent.type === "error") {
@@ -872,16 +976,17 @@ function ChatPage() {
         }
       }
 
-      if (streamConversationId) await loadTree(streamConversationId).catch(() => undefined);
-      await loadConversations().catch(() => undefined);
-      setLiveAnnouncement("Assistant response complete.");
+      flushDelta();
+      if (streamConversationId) await loadTreeForTurn(streamConversationId).catch(() => undefined);
+      if (isCurrent()) await loadConversations().catch(() => undefined);
+      setAnnouncementForTurn("Assistant response complete.");
     } catch (error) {
       if (abortController.signal.aborted) {
-        setStatus("Response stopped.");
+        setStatusForTurn("Response stopped.");
         if (conversationEventReceived && streamConversationId) {
           // The server persisted the partial turn and its post-abort active leaf,
           // so reconcile with the authoritative tree instead of guessing a leaf.
-          await loadTree(streamConversationId).catch(() => undefined);
+          await loadTreeForTurn(streamConversationId).catch(() => undefined);
         } else {
           // Nothing was persisted before the abort: remove the optimistic
           // `local-*` nodes and restore the previous leaf so the next send has a
@@ -893,15 +998,25 @@ function ChatPage() {
         if (conversationEventReceived && streamConversationId) {
           // The server kept whatever it persisted; drop the optimistic nodes and
           // re-read the authoritative tree so the next turn has a valid parent.
-          await loadTree(streamConversationId).catch(() => undefined);
+          await loadTreeForTurn(streamConversationId).catch(() => undefined);
         } else {
           discardOptimistic();
         }
-        setStatus(message);
+        setStatusForTurn(message);
       }
     } finally {
+      if (deltaFrameRef.current !== null) {
+        cancelAnimationFrame(deltaFrameRef.current);
+        deltaFrameRef.current = null;
+      }
       setIsStreaming(false);
-      abortRef.current = null;
+      if (abortRef.current === abortController) abortRef.current = null;
+      // Return focus to the composer for the next message, unless the user has
+      // deliberately moved it somewhere else meanwhile.
+      const focused = typeof document !== "undefined" ? document.activeElement : null;
+      if (isCurrent() && (focused === document.body || focused === composerRef.current || (focused && composerRef.current?.form?.contains(focused)))) {
+        composerRef.current?.focus();
+      }
     }
   }
 
@@ -1119,7 +1234,7 @@ function ChatPage() {
         value={input}
         onChange={(event) => setInput(event.target.value)}
         onKeyDown={onTextareaKey}
-        disabled={isStreaming}
+        ref={composerRef}
       />
       <div className="composer__row">
         {!activeAgent && selectedModelBindings.length > 0 ? (
@@ -1241,7 +1356,11 @@ function ChatPage() {
 
       {!loadingAccounts && accounts.length === 0 ? (
         <div className="warning" role="status">
-          No models configured yet. Add one in <Link className="link-button" href="/providers">Models</Link> first.
+          {isAdmin ? (
+            <>No models configured yet. Add a provider account in <Link className="link-button" href="/admin/providers">Admin → Providers</Link> first.</>
+          ) : (
+            <>No models configured yet. Ask an administrator to add a provider account.</>
+          )}
         </div>
       ) : null}
 
@@ -1503,7 +1622,7 @@ function Turn({
       ) : (
         <div className="turn__body">
           {isUser ? (
-            message.content ? renderMarkdown(message.content) : null
+            <UserBody content={message.content} />
           ) : (
             <AssistantBody content={message.content} placeholder={placeholder} />
           )}
@@ -1559,8 +1678,11 @@ function Turn({
  * The artifact fences are stripped from the prose by `buildArtifactMessageView`
  * so raw source is never shown twice.
  */
-function AssistantBody({ content, placeholder }: { content: string; placeholder: boolean }) {
+// Memoised on `content`: while a reply streams only the streaming message's
+// content changes, so every other turn skips re-parsing its markdown.
+const AssistantBody = memo(function AssistantBody({ content, placeholder }: { content: string; placeholder: boolean }) {
   const view = useMemo(() => buildArtifactMessageView(content), [content]);
+  const prose = useMemo(() => (view.prose ? renderMarkdown(view.prose) : null), [view.prose]);
 
   if (!content) {
     return placeholder ? <span className="turn__thinking">…</span> : null;
@@ -1568,7 +1690,7 @@ function AssistantBody({ content, placeholder }: { content: string; placeholder:
 
   return (
     <>
-      {view.prose ? renderMarkdown(view.prose) : null}
+      {prose}
       {view.artifacts.length > 0 ? (
         <div className="artifacts">
           {view.artifacts.map((artifact, index) => (
@@ -1578,7 +1700,11 @@ function AssistantBody({ content, placeholder }: { content: string; placeholder:
       ) : null}
     </>
   );
-}
+});
+
+const UserBody = memo(function UserBody({ content }: { content: string }) {
+  return useMemo(() => (content ? renderMarkdown(content) : null), [content]);
+});
 
 function ArtifactWarnings({ view }: { view: ArtifactViewModel }) {
   if (view.warnings.length === 0) return null;

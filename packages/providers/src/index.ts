@@ -493,6 +493,9 @@ export const adapters: Record<ProviderId, ProviderAdapter> = {
 
 export {
   assertSafePublicOutboundUrl,
+  publicOnlyFetch,
+  PublicOnlyFetchError,
+  setPublicOnlyFetchTransportForTests,
   isBlockedAddress,
   isUnsupportedModelDiscovery,
   normalizeFetchError,

@@ -1,3 +1,4 @@
+import { isUuid } from "@packetchat/contracts";
 import { getSql } from "@packetchat/db";
 import { encryptJsonSecret } from "@packetchat/auth";
 import type { JSONValue } from "postgres";
@@ -10,7 +11,6 @@ import {
   type PacketAgentRunRow
 } from "../../../../lib/packet-agent";
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type ConnectionIdentityRow = {
   id: string;
@@ -26,7 +26,7 @@ function createRepo(): PacketAgentIngestRepo {
 
   return {
     async findConnectionById(connectionId) {
-      if (!UUID_PATTERN.test(connectionId)) return null;
+      if (!isUuid(connectionId)) return null;
       const rows = await sql<ConnectionIdentityRow[]>`
         select id, project_id, owner_user_id, workspace_id, deployment_id, ingest_token_digest
         from packet_agent_connections

@@ -809,8 +809,8 @@ export const apiClient = {
       apiFetch<{ version: { id: string; version_number: number } }>(`/api/agents/${encodePath(agentId)}/publish`, jsonInit("POST", body)),
     runs: (agentId: string, init?: RequestInit) =>
       apiFetch<{ runs: AgentRun[] }>(`/api/agents/${encodePath(agentId)}/runs`, init),
-    run: (agentId: string, body: AgentRunRequest) =>
-      apiFetch<Record<string, unknown>>(`/api/agents/${encodePath(agentId)}/runs`, jsonInit("POST", { ...body, inputText: body.inputText ?? body.input })),
+    run: (agentId: string, body: AgentRunRequest, init?: { signal?: AbortSignal }) =>
+      apiFetch<Record<string, unknown>>(`/api/agents/${encodePath(agentId)}/runs`, { ...jsonInit("POST", { ...body, inputText: body.inputText ?? body.input }), signal: init?.signal }),
     runDetails: (agentId: string, runId: string, init?: RequestInit) =>
       apiFetch<{ run: AgentRun; usage: AgentRunUsage; events: AgentRunEvent[]; steps: AgentRunStep[] }>(`/api/agents/${encodePath(agentId)}/runs/${encodePath(runId)}`, init),
     cancelRun: (agentId: string, runId: string) =>

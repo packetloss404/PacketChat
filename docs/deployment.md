@@ -29,7 +29,7 @@ Required proxy behavior:
 2. Replace `BOOTSTRAP_TOKEN`, `JWT_SECRET`, and `ENCRYPTION_KEY_BASE64`.
 3. Set `APP_BASE_URL` to the public HTTPS URL served by your proxy.
 4. Set `COOKIE_SECURE=true` for HTTPS deployments.
-5. Leave `APP_TRUSTED_PROXY=true` only when the reverse proxy supplies trustworthy forwarded headers.
+5. Set `APP_TRUSTED_PROXY=true` only when `web` is reachable solely through your reverse proxy (bind the Compose port to `127.0.0.1` or firewall it), and set `APP_TRUSTED_PROXY_HOPS` to the number of proxies in front of `web` (default `1`). PacketChat then takes the client IP from the `X-Forwarded-For` entry those proxies appended; anything to its left is client-supplied and ignored. Leave it `true` behind a proxy (the `.env.example` default): with it off, every anonymous request (login, token refresh) shares one rate-limit bucket. Set it `false` only when `web` is exposed with no proxy at all.
 6. Start dependencies and app: `npm run compose:up`. If the machine cannot pull `minio/minio` (MinIO removed its community images from Docker Hub in September 2026), use `npm run compose:up:ci`, which adds `infrastructure/compose/docker-compose.ci.yml` and substitutes a pullable MinIO build. An existing deployment that already runs the pinned images is unaffected.
 7. Run migrations: `npm run compose:migrate` (or `npm run compose:migrate:ci` with the override).
 8. Bootstrap the first admin account by calling `POST /api/admin/bootstrap` with your `BOOTSTRAP_TOKEN` (there is no bootstrap UI; `/` redirects to `/chat`). See `docs/local-run.md` for the exact request.
@@ -83,7 +83,7 @@ The invite or reset token is committed before the send, and the URL is returned 
 
 API rate limits are Redis-backed and use `REDIS_URL`. Auth endpoints use `RATE_LIMIT_AUTH_PER_MINUTE` with a fixed one-minute window. Chat, agent-run, and expensive provider endpoints use `RATE_LIMIT_CHAT_PER_MINUTE` with a sliding one-minute window. File uploads use `RATE_LIMIT_FILE_UPLOAD_PER_MINUTE` with a sliding one-minute window.
 
-Requests over the limit return `429` with `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers plus JSON retry details. Authenticated requests are keyed by user id. Anonymous requests are keyed by client IP from forwarded headers when `APP_TRUSTED_PROXY=true`; otherwise they share a single anonymous bucket, so set `APP_TRUSTED_PROXY=true` behind a proxy to keep one client from consuming the anonymous budget. The key is never derived from the caller-controlled `User-Agent`.
+Requests over the limit return `429` with `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers plus JSON retry details. Authenticated requests are keyed by user id. Anonymous requests are keyed by client IP from the trusted proxy's `X-Forwarded-For` entry when `APP_TRUSTED_PROXY=true`; otherwise they share a single anonymous bucket, so set `APP_TRUSTED_PROXY=true` behind a proxy (and only then) to keep one client from consuming the anonymous budget. `POST /api/admin/bootstrap` shares the auth limit. The key is never derived from the caller-controlled `User-Agent`.
 
 ## Background Jobs and Retention
 

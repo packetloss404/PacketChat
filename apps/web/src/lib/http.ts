@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 
 export const csrfCookieName = "packetchat_csrf";
 const csrfHeaderName = "x-csrf-token";
@@ -12,9 +13,48 @@ export function jsonError(message: string, status = 400, details?: unknown) {
   return withSecurityHeaders(NextResponse.json({ error: { message, details } }, { status }));
 }
 
+/**
+ * The client address as seen by the trusted reverse proxy, or null when no
+ * proxy is trusted.
+ *
+ * Proxies append the address they received the request from to
+ * X-Forwarded-For, so everything to the left of the entries the trusted proxies
+ * added is whatever the client chose to send. Taking the first entry (the old
+ * behaviour) let a client pick a fresh value per request and get a fresh
+ * rate-limit bucket each time. `APP_TRUSTED_PROXY_HOPS` is the number of
+ * trusted proxies in front of PacketChat (1 for a single nginx/Caddy/Traefik).
+ */
 export function requestIp(request: Request): string | null {
-  if (trustsProxy()) return request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? request.headers.get("x-real-ip") ?? null;
-  return null;
+  if (!trustsProxy()) return null;
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (forwarded !== null) {
+    const entries = forwarded.split(",").map((entry) => entry.trim()).filter(Boolean);
+    const hops = trustedProxyHops();
+    // Fewer entries than trusted proxies means the request did not pass through
+    // all of them, so no entry can be trusted.
+    if (entries.length < hops) return null;
+    return clientAddress(entries[entries.length - hops]!);
+  }
+  const realIp = request.headers.get("x-real-ip");
+  return realIp ? clientAddress(realIp.trim()) : null;
+}
+
+/**
+ * Normalises a forwarded address and rejects anything that is not an IP. Some
+ * proxies append `ip:port` or `[v6]:port`; the source port changes per
+ * connection, so keeping it would give every request its own rate-limit bucket.
+ */
+function clientAddress(entry: string): string | null {
+  let address = entry;
+  const bracketed = address.match(/^\[([^\]]+)\](?::\d+)?$/);
+  if (bracketed) address = bracketed[1]!;
+  else if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(address)) address = address.slice(0, address.lastIndexOf(":"));
+  return isIP(address) ? address : null;
+}
+
+function trustedProxyHops() {
+  const value = Number.parseInt(String(process.env.APP_TRUSTED_PROXY_HOPS ?? "1"), 10);
+  return Number.isInteger(value) && value >= 1 ? Math.min(value, 10) : 1;
 }
 
 export function userAgent(request: Request): string | null {

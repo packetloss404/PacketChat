@@ -1,5 +1,163 @@
 # Backlog
 
+## Status at 0.2.0 (2026-12-14)
+
+This section is the current plan. It reconciles the history further down: items
+finished in the 0.2.0 modernization pass are marked done there, and everything
+still open is listed here by category. Each open item has a priority
+(P1 next cycle, P2 soon, P3 later), its status, acceptance criteria and code
+references.
+
+### Release blockers
+
+None known for 0.2.0.
+
+### Security and reliability
+
+- **Script CSP with nonces** (P2, open). Pages send `frame-ancestors`,
+  `object-src` and `base-uri` but no `script-src`, because Next.js inlines
+  bootstrap scripts and `app/layout.tsx` has a pre-hydration theme script.
+  *Accept:* middleware issues a per-request nonce, both scripts carry it, a
+  `script-src 'self' 'nonce-…'` policy ships, and `npm run test:e2e` passes
+  with no CSP violations. *Refs:* `apps/web/next.config.mjs`,
+  `apps/web/src/app/layout.tsx`.
+- **Markdown images can exfiltrate context** (P2, open). Assistant Markdown
+  renders any `https://` image, so injected content can make the browser
+  request a URL carrying conversation data. *Accept:* remote images in model
+  output are click-to-load (or proxied), and user-authored images are
+  unchanged. *Refs:* `apps/web/src/lib/markdown.tsx`.
+- **Concurrent refresh from two tabs signs the user out** (P2, open). Refresh
+  rotation treats a near-simultaneous second use as reuse and revokes the
+  family. *Accept:* a short grace window (for example 10s) returns the
+  successor token for a just-rotated token without weakening reuse detection.
+  *Refs:* `packages/auth/src/index.ts` (`rotateRefreshToken`).
+- **Stuck-run sweep in the worker** (P2, open). An expired-lease run is only
+  reconciled when someone reads that run (`GET .../runs/{runId}`). Worker
+  shutdown now aborts runs cleanly (0.2.0), but a crashed worker still leaves
+  the conversation unanswered until a poll. *Accept:* a periodic worker job
+  applies the same reconcile and writes the outcome through
+  `recordRunOutcome`. *Refs:* `apps/web/src/app/api/agents/[agentId]/runs/[runId]/route.ts`,
+  `apps/worker/src/index.ts`.
+- **Share tokens stored in plaintext** (P3, open). Invite and reset tokens are
+  hashed; `conversation_shares.token` is not. *Accept:* store a hash, look up
+  by hash, and migrate existing tokens.
+- **OpenAPI action headers are stored in the agent spec in plaintext** and are
+  visible to editors (P3, open). *Accept:* headers move to the encrypted
+  envelope and are write-only in the builder.
+- **Compose credential fallbacks** (P3, open). `docker-compose.yml` falls back
+  to development passwords for Postgres and MinIO when `.env` omits them.
+  *Accept:* `${VAR:?}` required variables, with the upgrade note in CHANGELOG.
+- **Enable GitHub private vulnerability reporting** (P3, owner action). This
+  is a repository setting; `SECURITY.md` currently asks reporters to make
+  contact first.
+
+### Bugs
+
+- **Bookmarks are write-only** (P3, open). The per-message bookmark button
+  stores ids in `localStorage`, and nothing reads them. *Accept:* add a
+  bookmarks view or remove the control. *Refs:* `apps/web/src/app/chat/page.tsx`.
+- **Last-conversation key is written but never read** (P3, open). *Refs:*
+  `LAST_CONVERSATION_STORAGE_KEY` in `apps/web/src/app/chat/page.tsx`.
+
+### Technical debt
+
+- **Web image size** (P2, open). The web image copies the whole pruned
+  monorepo `node_modules` (about 1.46 GB). Next's `output: "standalone"` is
+  already enabled, so the image could ship only the traced output. *Accept:*
+  the web stage copies `.next/standalone`, `.next/static` and `public`; OCR
+  (tesseract.js) and PDF extraction still work in the image, verified by an
+  upload in the browser suite. *Refs:* `infrastructure/docker/Dockerfile`.
+- **Next.js 16** (P3, open). It was deferred as a major upgrade, and the
+  PostCSS override still pins `^8.5.26`. See "Production Dependency Audit"
+  below.
+- **Menus and dialogs** (P3, open). The account menu and the Models "More"
+  menu declare `role="menu"` without arrow-key navigation, and the
+  Browse-prompts modal is a hand-rolled overlay without focus management.
+  *Accept:* one shared menu/popover primitive and `<dialog>` everywhere.
+- **Dead CSS selectors** left by earlier UI waves (P3, open), listed in the
+  0.2.0 UI review: `settings__*`, `providers-error`, `data-table`,
+  `user-pop__row`, and others in `apps/web/src/app/globals.css`.
+
+### Performance
+
+- **Knowledge search loads up to 2,000 chunks per query** and re-tokenises
+  them on the web event loop (P2, open). *Accept:* Postgres prefilters
+  candidates (a `tsvector` + GIN index), each embedding is parsed once, and the
+  default candidate limit is lowered. *Refs:*
+  `apps/web/src/app/api/knowledge/[knowledgeBaseId]/search/route.ts`,
+  `packages/files/src/index.ts`.
+- **Conversation list is unbounded and searches message bodies with `ILIKE`**
+  (P2, open). *Accept:* paginate the list (cursor, default 50) and use a
+  trigram index or title-only search. *Refs:*
+  `apps/web/src/app/api/conversations/route.ts`.
+- **Chat attachment extraction runs on the request path** (P2, open). It does
+  OCR with a fresh tesseract worker per image. *Accept:* chat extraction goes
+  through the ingestion queue, or a shared scheduler is reused. *Refs:*
+  `apps/web/src/app/api/files/upload/route.ts`.
+- **`conversation_runs.request` stores the full history on every turn**
+  (P3, open). *Refs:* `apps/web/src/app/api/chat/route.ts`.
+
+### UI/UX
+
+- Restore focus to the next row after a confirmed delete, and add loading
+  skeletons to the rail's recent-chat list (P3, open).
+
+### Feature enhancements
+
+The multi-step agent runtime, MCP tools, the code interpreter, neural
+embeddings (pgvector) and model presets keep their sections below. None is
+scheduled for the next cycle.
+
+### Documentation
+
+- Add screenshots of every admin page to `docs/` (P3, open). The README and
+  case study show the main surfaces only.
+
+### Infrastructure and deployment
+
+- **MinIO image availability** (P2, open). The production Compose file pins
+  `minio/minio`/`minio/mc` tags that can no longer be pulled; only hosts that
+  already have them can use `npm run compose:up`. *Accept:* move production to
+  a maintained S3-compatible image (or the Bitnami build CI uses) and document
+  data migration for existing volumes.
+- **Published images** (P3, open). Releases ship source only; there is no
+  container registry workflow. *Accept:* a release workflow builds and pushes
+  versioned images (needs a registry decision from the owner).
+
+### Next development cycle (suggested)
+
+1. Script CSP with nonces, plus click-to-load remote images.
+2. Worker stuck-run sweep and the refresh grace window.
+3. Knowledge search prefilter, and conversation list pagination.
+4. Web image slimming via standalone output.
+5. MinIO image replacement.
+
+### Done in 0.2.0
+
+- jsonb double-encoding fixed across 60 writes, with repair migration `0013`
+  and a lint guard.
+- DNS-rebinding SSRF closed with connect-time address checks.
+- X-Forwarded-For spoofing of rate limits closed; bootstrap rate limited and
+  constant-time; staging refuses placeholder secrets.
+- Page security headers; 8 MiB API body cap; login timing equalised.
+- The zod advisory cleared by upgrading to zod 4; Next.js and AWS SDK
+  advisories cleared.
+- Model refresh keeps admin-disabled bindings; sync agent runs cannot
+  double-reply; malformed ids return 4xx; chat persistence failures are
+  reported; Redis outages fail fast; worker shutdown records outcomes.
+- Missing indexes (`0014`); session write throttling; batched chunk inserts;
+  chat stream render batching; `/chat` page JS cut by 12.3 kB.
+- New-chat reset, composer focus, light-theme error contrast, dialog/Escape,
+  toast and ConfirmButton fixes; full-spec agent duplication.
+
+---
+
+## History
+
+The sections below record earlier planning and decisions as they were written.
+Status notes added in 0.2.0 are marked *(0.2.0)*.
+
+
 ## Multi-Step Agent Runtime
 
 PacketChat currently supports synchronous single-pass augmented agent runs with persisted run steps/events, run history, usage summaries, and human approval checkpoints. True multi-step tool loops remain out of V1 until planning and execution contracts are explicit across repeated model/tool turns.
@@ -25,6 +183,7 @@ Remaining acceptance notes:
 - The in-process fallback is not durable. A run that took it is lost on a `web` restart, exactly as every async run was before.
 - Done 2026-10-06: Queue wait and execution clocks are separate. Queued runs have no execution lease and are never reaped for queue age; claiming starts the lease. Recovery and cancellation both write the same de-duplicated conversation outcome as normal execution.
 - A published spec can carry a non-uuid `providerAccountId` — the draft writer only checks that it is a string — which now fails run creation with an unhandled `500` and no run row, because `0006` made it a `uuid` column. Validate it where the draft is written, and shape the insert failure as a `400`.
+  - *(0.2.0)* Done: the runs route rejects a non-uuid id with `400`, and the draft writer drops one.
 
 ## Artifacts and Chat Files
 
@@ -52,14 +211,16 @@ Acceptance notes:
 Follow-ups opened by the wiring:
 
 - Resolved 2026-10-27: `model_account_bindings` has a partial unique index on `(provider_account_id, model_catalog_id)` (migration `0005`) and the sync writer upserts on it, so overlapping provider-sync jobs converge on one binding instead of duplicating. Bindings with a null `model_catalog_id` are intentionally exempt.
-- Enqueue calls can block instead of failing when Redis is unreachable. The queue connection retries forever with the offline queue enabled, so `POST /api/providers` and the model-sync route can hang past their commit until the proxy times out, and an operator retry creates a duplicate provider account. Bound the enqueue with a timeout, or build the queue connection with `enableOfflineQueue: false`.
+- *(0.2.0) Done: every enqueue is bounded by a timeout, and request-path commands use a connection without an offline queue, so an outage fails fast and nothing replays later.* Enqueue calls can block instead of failing when Redis is unreachable. The queue connection retries forever with the offline queue enabled, so `POST /api/providers` and the model-sync route can hang past their commit until the proxy times out, and an operator retry creates a duplicate provider account. Bound the enqueue with a timeout, or build the queue connection with `enableOfflineQueue: false`.
 - Resolved 2026-10-27: orphan-attachment cleanup deletes the MinIO object before its row. `CleanupDeps` has a `PurgeObject` hook (defaulting to `deleteObject`); a failed object delete keeps the row in place to retry rather than stranding an unidentifiable object.
 - `apps/worker/package.json` does not declare `@packetchat/auth`, which `provider-sync-deps.ts` imports for `decryptJsonSecret`. It resolves only through npm workspace hoisting, and wiring provider sync makes that undeclared dependency load-bearing at runtime for the first time.
-- The model-sync route refreshes models synchronously and also enqueues a background sync, doubling outbound provider list calls per manual refresh. Worth reconsidering whether account creation alone should be the trigger.
+- *(0.2.0) Resolved: the route no longer enqueues a background sync, and a manual refresh no longer re-enables admin-disabled bindings.* The model-sync route refreshes models synchronously and also enqueues a background sync, doubling outbound provider list calls per manual refresh. Worth reconsidering whether account creation alone should be the trigger.
 - The Dockerfile rewrites worker `dist` imports with per-file `sed` lines, and this change added five more. Any future relative import in a worker source silently ships a container that dies on `ERR_MODULE_NOT_FOUND`, and `npm run verify` does not catch it. `moduleResolution: NodeNext` for the worker build, or one generic rewrite over `apps/worker/dist`, would remove the class of failure.
   - Resolved 2026-09-21: the per-file `sed` chain was replaced by `scripts/fix-dist-imports.mjs`, one generic rewrite over `apps/worker/dist` and every package `dist`. This fired immediately — the Wave 5 `./resume` export was missing from the old list and crash-looped the worker with `ERR_MODULE_NOT_FOUND` until fixed. Verified by rebuilding the worker image and running the full stack.
 
 ## Production Dependency Audit
+
+*(0.2.0) The zod advisory is cleared by the zod 4 upgrade, and Next.js 15.5.29 and the AWS SDK update cleared the rest; `npm run audit:prod` reports no production advisories. The Next 16 item below remains open.*
 
 `npm run audit:prod` gates high-severity production advisories. As of 2026-10-27 a non-breaking `npm audit fix` moved Next.js to 15.5.28 and nodemailer to 10.2.1, clearing the Next.js cache-poisoning/RCE/DoS and nodemailer addressparser advisories. One high advisory remains in `zod` (`GHSA-mrhx-c7xc-m3w5`, memory exhaustion on oversized constrained collections); its only fix is `zod` 4, a breaking upgrade deferred, so the gate is expected to fail on that single line until then. PostCSS is pinned to `^8.5.26` by a root `overrides` entry because Next 15 depends on `8.4.31` exactly and npm's only offered fix is Next 16.
 
@@ -115,7 +276,7 @@ _Findings from a 2026-07-17 code audit. The worker-queue wiring items were actio
 - **[noise/M]** License Key activation UI is a stub, validation service not connected
   - Resolved 2026-10-27: the License Key stub section was removed from `/settings` in the Wave 1 cleanup; no license UI remains to wire. (The old "README.md:106" reference is gone.)
 - **[low/M]** Plugin marketplace / install is UI-only, persists to localStorage
-  - Fix: apps/web/src/app/plugins/marketplace/page.tsx stores interest/install in localStorage (MARKETPLACE_KEY). Deliberate per README ('no notification backend'); needs a plugins API + notification backend to persist server-side.
+  - *(0.2.0) Obsolete: the Plugins and Marketplace pages were removed in Wave 1.* Fix: apps/web/src/app/plugins/marketplace/page.tsx stores interest/install in localStorage (MARKETPLACE_KEY). Deliberate per README ('no notification backend'); needs a plugins API + notification backend to persist server-side.
 - **[low/L]** MCP runtime is local-draft only; chat/agents do not consume MCP entries
   - Fix: Explicitly deferred from V1 (BACKLOG 'MCP Tools' section) with a security-first prerequisite list: server-side connection storage, encrypted owner-scoped creds, tool allowlists, timeout/size limits, run-step auditing. Draft toggles in packagechat.mcp.connections localStorage. Substantial design work.
 
@@ -238,7 +399,7 @@ Acceptance notes:
 - Per-binding enable/disable. The backend only toggles account `status`; add a binding-level toggle so the read-only chips in `providers-manager.tsx:553` become interactive.
 - Token and cost display in-thread, driven by the existing usage records.
 - Real multi-step tool loop. `packages/agent-runtime/src/execute.ts:155-339` executes every tool before a single model call; tools must run as model-chosen tool-call/tool-result steps within step/token/timeout budgets.
-- Approval resume actually resumes. Approving currently runs external actions and marks the run `completed` without ever continuing the model (`apps/web/src/app/api/approvals/[approvalId]/route.ts:176`, `:307`); wire the unused `apps/web/src/lib/agent-runtime/resume.ts` (`computeResumeState`, `applyApprovalDecision`) into the queue-durable path, replacing the duplicate SSRF/OpenAPI logic in the approvals route with the shared runtime.
+- Approval resume actually resumes. Approving currently runs external actions and marks the run `completed` without ever continuing the model (`apps/web/src/app/api/approvals/[approvalId]/route.ts:176`, `:307`); wire the unused `apps/web/src/lib/agent-runtime/resume.ts` (*(0.2.0) since renamed `approval-resume.ts` and wired in Wave 5*) (`computeResumeState`, `applyApprovalDecision`) into the queue-durable path, replacing the duplicate SSRF/OpenAPI logic in the approvals route with the shared runtime.
 - Async-run UI. `{"async": true}` works at the API but the builder always calls sync (`agents/page.tsx:870`); surface run mode and status.
 - Delete or wire the dead modules rather than leaving them: `lib/agent-runtime/{loop,resume,tool-steps,budget}.ts`, `lib/artifacts/*`, `lib/chat-files/context.ts`.
 

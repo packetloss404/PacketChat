@@ -1,6 +1,7 @@
 import { authenticateRequest } from "@packetchat/auth";
 import { getSql } from "@packetchat/db";
 import { jsonError, jsonOk } from "../../../lib/http";
+import type { JSONValue } from "postgres";
 
 function textOrNull(value: unknown) {
   if (typeof value !== "string") return null;
@@ -86,7 +87,7 @@ export async function POST(request: Request) {
     const agentId = agents[0]!.id;
     const drafts = await tx<{ id: string }[]>`
       insert into agent_drafts (agent_id, owner_user_id, spec, editor_state)
-      values (${agentId}, ${user.id}, ${JSON.stringify(spec)}::jsonb, ${JSON.stringify({})}::jsonb)
+      values (${agentId}, ${user.id}, ${sql.json(spec as JSONValue)}, ${sql.json({} as JSONValue)})
       returning id
     `;
     await tx`

@@ -36,6 +36,7 @@ export type RateLimitResult = {
 };
 
 let connection: IORedis | undefined;
+let commandConnection: IORedis | undefined;
 const queues = new Map<string, Queue>();
 
 function rateLimitKey(namespace: string, identifier: string, windowId?: number) {
@@ -44,6 +45,11 @@ function rateLimitKey(namespace: string, identifier: string, windowId?: number) 
   return ["packetchat", "rate-limit", safeNamespace, identityHash, windowId].filter((part) => part !== undefined).join(":");
 }
 
+/**
+ * The blocking connection BullMQ Workers need: `maxRetriesPerRequest: null` and
+ * the offline queue on, so a worker rides out a Redis restart. Only Workers use
+ * it.
+ */
 export function getRedisConnection(): IORedis {
   if (!connection) {
     connection = new IORedis(getConfig().REDIS_URL, { maxRetriesPerRequest: null });
@@ -52,12 +58,75 @@ export function getRedisConnection(): IORedis {
   return connection;
 }
 
-// Producers must never block a request path. The shared ioredis connection is
-// built with maxRetriesPerRequest: null (BullMQ requires that for Workers) and
-// ioredis's offline queue on, so while Redis is unreachable `queue.add` buffers
-// the command and its promise never settles or rejects - a caller's try/catch
-// around an enqueue is unreachable and the request hangs until the gateway
-// times out. Bounding every enqueue makes that catch reachable again.
+/**
+ * The connection for request-path commands: queue producers, rate limiting and
+ * the readiness probe. With the offline queue off, a command issued while Redis
+ * is unreachable fails at once instead of being buffered. Buffering only moved
+ * the failure: a caller timed out and reported the enqueue as failed, and then
+ * the buffered command replayed when Redis returned (an ingestion job for a
+ * file the route had already deleted, a burst of stale rate-limit hits), and
+ * the buffer grew for the length of the outage.
+ */
+export function getRedisCommandConnection(): IORedis {
+  if (!commandConnection) {
+    commandConnection = new IORedis(getConfig().REDIS_URL, {
+      enableOfflineQueue: false,
+      maxRetriesPerRequest: 1
+    });
+    // Without a listener ioredis logs every failed reconnect as an unhandled
+    // error event. Callers already see the failure on the command itself.
+    commandConnection.on("error", () => {});
+  }
+
+  return commandConnection;
+}
+
+type ReadyEmitter = {
+  status: string;
+  on(event: "ready", listener: () => void): unknown;
+  off(event: "ready", listener: () => void): unknown;
+};
+
+/**
+ * Resolves once `connection` is ready, or rejects after `timeoutMs`.
+ *
+ * With the offline queue off, ioredis rejects any command sent before the
+ * connection reaches `ready` (at process start and during every reconnect)
+ * instead of holding it. Commands on the command connection therefore wait for
+ * readiness first, and the wait is bounded so an outage still fails fast.
+ */
+export function waitForRedisReady(connection: ReadyEmitter, timeoutMs: number): Promise<void> {
+  if (connection.status === "ready") return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onReady = () => {
+      clearTimeout(timer);
+      connection.off("ready", onReady);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      connection.off("ready", onReady);
+      reject(new Error(`Redis was not ready within ${timeoutMs}ms`));
+    }, timeoutMs);
+    connection.on("ready", onReady);
+  });
+}
+
+// The readiness probe and the worker's boot check can afford a longer wait
+// than a rate-limit check on a request path.
+const REDIS_CHECK_READY_TIMEOUT_MS = 5_000;
+const RATE_LIMIT_READY_TIMEOUT_MS = 1_500;
+
+async function readyCommandConnection(timeoutMs: number): Promise<IORedis> {
+  const connection = getRedisCommandConnection();
+  await waitForRedisReady(connection, timeoutMs);
+  return connection;
+}
+
+// Producers must never block a request path. Queues use the command connection
+// (no offline queue), but BullMQ still waits for that connection to become
+// ready before its first command, and that wait has no bound of its own while
+// Redis is unreachable. Bounding every enqueue keeps the caller's catch
+// reachable.
 export const ENQUEUE_TIMEOUT_MS = 5_000;
 
 export async function withEnqueueTimeout<T>(describe: string, add: () => Promise<T>): Promise<T> {
@@ -75,7 +144,7 @@ export async function withEnqueueTimeout<T>(describe: string, add: () => Promise
 }
 
 export function createQueue(name: string): Queue {
-  return new Queue(name, { connection: getRedisConnection() });
+  return new Queue(name, { connection: getRedisCommandConnection() });
 }
 
 export function getQueue(name: string): Queue {
@@ -106,7 +175,7 @@ export function createWorker<T>(name: string, handler: Processor<T>): Worker<T> 
 }
 
 export async function checkRedis(): Promise<void> {
-  await getRedisConnection().ping();
+  await (await readyCommandConnection(REDIS_CHECK_READY_TIMEOUT_MS)).ping();
 }
 
 export async function checkRateLimit(input: RateLimitInput): Promise<RateLimitResult> {
@@ -118,7 +187,7 @@ export async function checkRateLimit(input: RateLimitInput): Promise<RateLimitRe
   if (algorithm === "fixed-window") {
     const windowId = Math.floor(nowMs / (windowSeconds * 1_000));
     const key = rateLimitKey(input.namespace, input.identifier, windowId);
-    const count = Number(await getRedisConnection().eval(
+    const count = Number(await (await readyCommandConnection(RATE_LIMIT_READY_TIMEOUT_MS)).eval(
       `
         local count = redis.call("INCR", KEYS[1])
         if count == 1 then redis.call("EXPIRE", KEYS[1], tonumber(ARGV[1])) end
@@ -142,7 +211,7 @@ export async function checkRateLimit(input: RateLimitInput): Promise<RateLimitRe
   const key = rateLimitKey(input.namespace, input.identifier);
   const member = `${nowMs}:${randomUUID()}`;
   const windowMs = windowSeconds * 1_000;
-  const result = await getRedisConnection().eval(
+  const result = await (await readyCommandConnection(RATE_LIMIT_READY_TIMEOUT_MS)).eval(
     `
       local key = KEYS[1]
       local now = tonumber(ARGV[1])

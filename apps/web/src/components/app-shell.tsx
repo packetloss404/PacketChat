@@ -173,6 +173,12 @@ function revokeObjectUrlWhenSafe(url: string) {
 }
 
 const CONVERSATIONS_CHANGED_EVENT = "packetchat:conversations-changed";
+/** Tells an open chat page that its conversation is gone, so it starts a new chat. */
+const CONVERSATION_REMOVED_EVENT = "packetchat:conversation-removed";
+
+function announceConversationRemoved(id: string) {
+  window.dispatchEvent(new CustomEvent(CONVERSATION_REMOVED_EVENT, { detail: { id } }));
+}
 
 type LeftRailProps = {
   onMobileClose?: () => void;
@@ -327,7 +333,8 @@ function LeftRail({ onMobileClose, onNavigate }: LeftRailProps) {
       if (!menuRef.current?.contains(event.target as Node)) setMenuFor(null);
     }
     function handleKey(event: KeyboardEvent) {
-      if (event.key === "Escape") {
+      // An inline confirm inside the menu handles its own Escape (cancel).
+      if (event.key === "Escape" && !event.defaultPrevented) {
         setMenuFor(null);
         setEditingId(null);
       }
@@ -403,6 +410,7 @@ function LeftRail({ onMobileClose, onNavigate }: LeftRailProps) {
     try {
       await apiClient.conversations.update(item.id, { archived: true });
       removeLocal(item.id);
+      announceConversationRemoved(item.id);
       await refreshRecent();
       toast({ message: "Chat archived.", variant: "success" });
     } catch (error) {
@@ -414,6 +422,7 @@ function LeftRail({ onMobileClose, onNavigate }: LeftRailProps) {
     try {
       await apiClient.conversations.delete(item.id);
       removeLocal(item.id);
+      announceConversationRemoved(item.id);
       await refreshRecent();
       toast({ message: "Chat deleted.", variant: "success" });
     } catch (error) {
@@ -621,6 +630,7 @@ function LeftRail({ onMobileClose, onNavigate }: LeftRailProps) {
                                 </button>
                                 <ConfirmButton
                                   className="user-pop__btn"
+                                  role="menuitem"
                                   message="Delete this chat?"
                                   confirmLabel="Delete"
                                   onConfirm={() => deleteConversation(conversation)}
@@ -935,6 +945,9 @@ function UserFooter({ displayName, initials, onNavigate }: { displayName: string
           <footer className="user-pop__foot">
             <div className="user-pop__links">
               Fifty Eleven LLC © 2026
+              {process.env.NEXT_PUBLIC_PACKETCHAT_VERSION ? (
+                <span className="user-pop__version"> · v{process.env.NEXT_PUBLIC_PACKETCHAT_VERSION}</span>
+              ) : null}
             </div>
             <div className="user-pop__toggles">
 <button className="user-pop__chip" type="button" onClick={toggleTheme} aria-label="Toggle theme" title="Toggle theme">
@@ -1068,9 +1081,12 @@ function HeaderBar({ mobileNavOpen = false, mobileNavButtonRef, onMobileNavOpen 
     setBusy(true);
     try {
       await logout();
-      window.location.href = "/login";
+    } catch {
+      // The local session is cleared either way; a failed server call only
+      // means the refresh token expires on its own. Still leave the app.
     } finally {
       setBusy(false);
+      window.location.href = "/login";
     }
   }
 
@@ -1185,6 +1201,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
     function handleKeydown(event: KeyboardEvent) {
       if (event.key === "Escape") {
+        // A modal dialog opened from inside the drawer (share, change password)
+        // owns Escape. Closing the drawer instead would hide the dialog with
+        // the drawer while it stayed modal, leaving an invisible inert page.
+        if (event.defaultPrevented || document.querySelector("dialog[open]")) return;
         event.preventDefault();
         setMobileNavOpen(false);
         return;

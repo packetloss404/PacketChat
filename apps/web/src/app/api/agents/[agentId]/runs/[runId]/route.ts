@@ -3,6 +3,7 @@ import { getSql } from "@packetchat/db";
 import { recordRunOutcome } from "@packetchat/agent-runtime";
 import { getAgentAccess } from "../../../../../../lib/agent-access";
 import { jsonError, jsonOk } from "../../../../../../lib/http";
+import type { JSONValue } from "postgres";
 
 type RouteContext = { params: Promise<{ agentId: string; runId: string }> };
 
@@ -73,7 +74,7 @@ export async function GET(request: Request, context: RouteContext) {
     await sql`
       update agent_run_steps
       set status = 'failed',
-          output = coalesce(output, '{}'::jsonb) || ${JSON.stringify({ error: ABANDONED_RUN_MESSAGE })}::jsonb,
+          output = coalesce(output, '{}'::jsonb) || ${sql.json({ error: ABANDONED_RUN_MESSAGE } as JSONValue)},
           ended_at = now()
       where run_id = ${runId} and status = 'running'
     `;
@@ -81,7 +82,7 @@ export async function GET(request: Request, context: RouteContext) {
       await tx`select pg_advisory_xact_lock(hashtextextended(${'agent-run-event:' + runId}, 0))`;
       await tx`
         insert into agent_run_events (run_id, sequence_no, event_type, payload)
-        select ${runId}, coalesce(max(sequence_no), 0) + 1, 'run.failed', ${JSON.stringify({ message: ABANDONED_RUN_MESSAGE, reason: "lease_expired" })}::jsonb
+        select ${runId}, coalesce(max(sequence_no), 0) + 1, 'run.failed', ${tx.json({ message: ABANDONED_RUN_MESSAGE, reason: "lease_expired" } as JSONValue)}
         from agent_run_events
         where run_id = ${runId}
       `;
@@ -217,7 +218,7 @@ export async function DELETE(request: Request, context: RouteContext) {
     await sql`
       update agent_run_steps
       set status = 'cancelled',
-          output = coalesce(output, '{}'::jsonb) || ${JSON.stringify({ error: CANCELLED_RUN_MESSAGE })}::jsonb,
+          output = coalesce(output, '{}'::jsonb) || ${sql.json({ error: CANCELLED_RUN_MESSAGE } as JSONValue)},
           ended_at = now()
       where run_id = ${runId} and status = 'running'
     `;
@@ -225,7 +226,7 @@ export async function DELETE(request: Request, context: RouteContext) {
       await tx`select pg_advisory_xact_lock(hashtextextended(${'agent-run-event:' + runId}, 0))`;
       await tx`
         insert into agent_run_events (run_id, sequence_no, event_type, payload)
-        select ${runId}, coalesce(max(sequence_no), 0) + 1, 'run.cancelled', ${JSON.stringify({ message: CANCELLED_RUN_MESSAGE, reason: "user_requested" })}::jsonb
+        select ${runId}, coalesce(max(sequence_no), 0) + 1, 'run.cancelled', ${tx.json({ message: CANCELLED_RUN_MESSAGE, reason: "user_requested" } as JSONValue)}
         from agent_run_events
         where run_id = ${runId}
       `;

@@ -1,7 +1,9 @@
+import { isUuid } from "@packetchat/contracts";
 import { authenticateRequest } from "@packetchat/auth";
 import { getSql } from "@packetchat/db";
 import { getAgentAccess } from "../../../../../lib/agent-access";
 import { jsonError, jsonOk } from "../../../../../lib/http";
+import type { JSONValue } from "postgres";
 
 type RouteContext = { params: Promise<{ agentId: string }> };
 
@@ -82,7 +84,9 @@ function normalizeSpec(spec: Record<string, unknown>) {
     description: typeof spec.description === "string" ? spec.description : "",
     instructions: typeof spec.instructions === "string" ? spec.instructions : "",
     provider: typeof spec.provider === "string" ? spec.provider : undefined,
-    providerAccountId: typeof spec.providerAccountId === "string" ? spec.providerAccountId : undefined,
+    // agent_runs.resolved_provider_account_id is a uuid column (0006); a spec
+    // carrying anything else would fail every run of the published agent.
+    providerAccountId: isUuid(spec.providerAccountId) ? spec.providerAccountId : undefined,
     model: typeof spec.model === "string" ? spec.model : undefined,
     temperature: Number.isFinite(temperature) ? Math.min(Math.max(temperature, 0), 2) : undefined,
     maxOutputTokens: Number.isInteger(maxOutputTokens) ? Math.min(Math.max(maxOutputTokens, 1), 32000) : undefined,
@@ -211,12 +215,12 @@ export async function PATCH(request: Request, context: RouteContext) {
       const knowledgeLimit = typeof boundSpec.knowledgeLimit === "number" ? boundSpec.knowledgeLimit : 5;
       await tx`
         insert into agent_knowledge_bindings (agent_draft_id, knowledge_base_id, binding_config, retrieval_override)
-        values (${current.draft_id}, ${knowledgeBaseId}, ${JSON.stringify({ source: "builder" })}::jsonb, ${JSON.stringify({ limit: knowledgeLimit })}::jsonb)
+        values (${current.draft_id}, ${knowledgeBaseId}, ${tx.json({ source: "builder" } as JSONValue)}, ${tx.json({ limit: knowledgeLimit } as JSONValue)})
       `;
     }
     return tx`
       update agent_drafts
-      set spec = ${JSON.stringify(boundSpec)}::jsonb, editor_state = ${JSON.stringify(editorState)}::jsonb, revision = revision + 1, updated_at = now()
+      set spec = ${tx.json(boundSpec as JSONValue)}, editor_state = ${tx.json(editorState as JSONValue)}, revision = revision + 1, updated_at = now()
       where id = ${current.draft_id}
       returning id as draft_id, spec, editor_state, revision, updated_at
     `;

@@ -1,3 +1,4 @@
+import { isUuid } from "@packetchat/contracts";
 import { getSql } from "@packetchat/db";
 
 type AuthUser = {
@@ -51,6 +52,9 @@ export function getAgentAccessCapabilities(accessRole: AgentAccessRole, ownAgent
 }
 
 export async function getAgentAccess(agentId: string, user: AuthUser): Promise<AgentAccess | null> {
+  // A malformed id cannot name an agent; answer it like a missing one rather
+  // than letting Postgres reject the cast with a 500.
+  if (!isUuid(agentId)) return null;
   const sql = getSql();
   const rows = await sql<{ id: string; owner_user_id: string; permission_role: AgentAccessRole | null }[]>`
     select a.id, a.owner_user_id, ap.role as permission_role

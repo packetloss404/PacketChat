@@ -17,6 +17,7 @@ process.env.JWT_SECRET ??= "test-jwt-secret-that-is-long-enough";
 process.env.ENCRYPTION_KEY_BASE64 ??= Buffer.alloc(32, 7).toString("base64");
 
 import { encryptJsonSecret } from "@packetchat/auth";
+import { setPublicOnlyFetchTransportForTests } from "@packetchat/providers";
 import { apiClient } from "../src/lib/api-client";
 import {
   assertSafeAgentBaseUrl,
@@ -32,14 +33,19 @@ const originalFetch = globalThis.fetch;
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  setPublicOnlyFetchTransportForTests(null);
 });
 
 function mockFetchOnce(body: unknown, status = 200) {
   const calls: FetchCall[] = [];
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const mock = (async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push({ input, init });
     return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   }) as typeof fetch;
+  // Browser-side calls go through fetch; server-side Agent calls go through the
+  // public-only transport, so both are mocked.
+  globalThis.fetch = mock;
+  setPublicOnlyFetchTransportForTests(mock);
   return calls;
 }
 

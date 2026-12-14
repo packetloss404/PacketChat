@@ -45,8 +45,8 @@ export const packetAgentStateSchema = z.object({
 });
 
 export const packetAgentBudgetSchema = z.object({
-  usage: z.record(z.unknown()),
-  limits: z.record(z.unknown())
+  usage: z.record(z.string(), z.unknown()),
+  limits: z.record(z.string(), z.unknown())
 });
 
 export const packetAgentCheckpointSchema = z.object({

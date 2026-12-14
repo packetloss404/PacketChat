@@ -8,7 +8,7 @@ export async function GET(request: Request) {
 
   const sql = getSql();
 
-  const summary = await sql`
+  const summaryQuery = sql`
     select
       date_trunc('day', ur.created_at)::date as usage_date,
       coalesce(ur.provider, 'unknown') as provider,
@@ -29,7 +29,7 @@ export async function GET(request: Request) {
     limit 250
   `;
 
-  const recent = await sql`
+  const recentQuery = sql`
     select
       ur.id,
       ur.created_at,
@@ -51,7 +51,7 @@ export async function GET(request: Request) {
     limit 100
   `;
 
-  const governanceTotals = await sql<{
+  const governanceTotalsQuery = sql<{
     requests: number;
     cost_usd: number;
     unknown_cost_count: number;
@@ -70,7 +70,7 @@ export async function GET(request: Request) {
     where created_at >= date_trunc('month', now())
   `;
 
-  const byUser = await sql`
+  const byUserQuery = sql`
     select
       coalesce(u.email, 'unknown user') as user_email,
       count(*)::integer as request_count,
@@ -84,7 +84,7 @@ export async function GET(request: Request) {
     limit 25
   `;
 
-  const byProvider = await sql`
+  const byProviderQuery = sql`
     select
       coalesce(provider, 'unknown') as provider,
       count(*)::integer as request_count,
@@ -95,6 +95,9 @@ export async function GET(request: Request) {
     group by provider
     order by cost_usd desc, request_count desc
   `;
+
+  // Independent reads: run them together rather than one after another.
+  const [summary, recent, governanceTotals, byUser, byProvider] = await Promise.all([summaryQuery, recentQuery, governanceTotalsQuery, byUserQuery, byProviderQuery]);
 
   const totals = governanceTotals[0] ?? {
     requests: 0,
