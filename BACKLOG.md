@@ -1,6 +1,6 @@
 # Backlog
 
-## Status at 0.2.0 (2026-12-13)
+## Status at 0.2.0 (2026-12-14)
 
 This section is the current plan. It reconciles the history further down: items
 finished in the 0.2.0 modernization pass are marked done there, and everything

@@ -4,7 +4,7 @@ All notable PacketChat changes are tracked here.
 
 ## Unreleased
 
-## 0.2.0 - 2026-12-13
+## 0.2.0 - 2026-12-14
 
 The first tagged release. It contains every change since 0.1.0 (the LibreChat-parity program, queue-durable agents, PacketAgent integration, provider expansion and the browser test suite, listed below) and a modernization pass that fixed a data-integrity defect affecting most stored JSON.
 
