@@ -24,14 +24,18 @@ type ToastContextValue = {
 
 const ToastContext = createContext<ToastContextValue | null>(null);
 
+// Ids from Date.now() collided when two toasts fired in the same millisecond,
+// giving duplicate React keys and dismissing both together.
+let nextToastId = 1;
+
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
 
   const value = useMemo<ToastContextValue>(() => ({
     toast(input) {
       const nextToast = typeof input === "string"
-        ? { id: Date.now(), message: input, variant: "info" as const }
-        : { id: Date.now(), variant: "info" as const, ...input };
+        ? { id: nextToastId++, message: input, variant: "info" as const }
+        : { id: nextToastId++, variant: "info" as const, ...input };
 
       setToasts((current) => [...current, nextToast]);
       window.setTimeout(() => {
@@ -46,7 +50,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <div className="toast-region" role="region" aria-label="Notifications">
+      {/* Status nodes inserted into a non-live container are often not
+          announced; the region itself is polite, errors still use role=alert. */}
+      <div className="toast-region" role="region" aria-label="Notifications" aria-live="polite">
         {toasts.map((toast) => (
           <div className={`toast toast--${toast.variant}`} role={toast.variant === "error" ? "alert" : "status"} key={toast.id}>
             <div>

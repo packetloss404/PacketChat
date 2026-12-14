@@ -1430,7 +1430,7 @@ dialog::backdrop {
   .prompt-lib__toolbar { grid-template-columns: 1fr; }
   .prompt-lib__head { flex-direction: column; }
   .prompt-lib__head-actions { width: 100%; }
-  .button--primary, .button--white { flex: 1; }
+  .prompt-lib__head-actions .button--primary, .prompt-lib__head-actions .button--white { flex: 1; }
 }
 
 /* ---------------- Agents library ---------------- */
@@ -2697,7 +2697,7 @@ dialog::backdrop {
   font-weight: 600;
 }
 .settings__warning {
-  color: #e89c9c;
+  color: var(--danger-ink);
   font-size: 12.5px;
   margin: 4px 0;
 }
@@ -3128,7 +3128,7 @@ label {
   font-size: 12.5px;
 }
 .error-state.ui-state strong {
-  color: #e89c9c;
+  color: var(--danger-ink);
 }
 .ui-state__action {
   flex: 0 0 auto;
@@ -3157,7 +3157,7 @@ label {
 .auth-status.error {
   background: var(--danger-soft);
   border-color: var(--danger-line);
-  color: #e89c9c;
+  color: var(--danger-ink);
 }
 .success-state,
 .auth-status.success {
@@ -3563,7 +3563,7 @@ label {
 .admin-users__alert--error {
   background: var(--danger-soft);
   border-color: var(--danger-line);
-  color: #e89c9c;
+  color: var(--danger-ink);
 }
 
 .admin-console-stats {
@@ -3685,7 +3685,7 @@ label {
   font-size: 13px;
 }
 .knowledge-workspace .empty-state p {
-  color: var(--ink-4);
+  color: var(--ink-4-accessible);
   font-size: 12.5px;
   margin: 0;
 }

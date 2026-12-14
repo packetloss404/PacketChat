@@ -1,13 +1,17 @@
 "use client";
 
-import { FormEvent, type KeyboardEvent as ReactKeyboardEvent, Suspense, type CSSProperties, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { FormEvent, type KeyboardEvent as ReactKeyboardEvent, Suspense, type CSSProperties, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { buildActivePath, type ChatTreeMessage, type ProviderId } from "@packetchat/contracts";
+// The zod-free subpath: the package root builds zod schemas at import time,
+// which would add the whole validator to this client bundle.
+import { buildActivePath, type ChatTreeMessage } from "@packetchat/contracts/chat-tree";
+import type { ProviderId } from "@packetchat/contracts";
 import { getAccessToken } from "../../lib/auth-client";
 import { apiClient, type ChatAttachmentUpload, type ChatRequestBody, type Conversation, type ConversationMessage, type ProviderAccount, type ProviderModelBinding } from "../../lib/api-client";
 import { Icon } from "../../components/icons";
 import { useToast } from "../../components/ui";
+import { useAuth } from "../../components/auth-provider";
 import { renderMarkdown } from "../../lib/markdown";
 import {
   artifactKindLabel,
@@ -258,6 +262,9 @@ function persistBookmarkSet(set: Set<string>) {
   }
 }
 
+/** Dispatched by the left rail after it deletes or archives a conversation. */
+const CONVERSATION_REMOVED_EVENT = "packetchat:conversation-removed";
+
 function replaceConversationUrl(conversationId: string) {
   if (typeof window === "undefined") return;
   const nextUrl = `/chat?conversation=${encodeURIComponent(conversationId)}`;
@@ -325,6 +332,7 @@ const BranchNextGlyph = () => (
 
 function ChatPage() {
   const toast = useToast();
+  const isAdmin = useAuth().user?.role === "admin";
   const searchParams = useSearchParams();
   const conversationParam = searchParams.get("conversation");
   const [accounts, setAccounts] = useState<ProviderAccount[]>([]);
@@ -359,9 +367,14 @@ function ChatPage() {
   const [isUploading, setIsUploading] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  // Pending requestAnimationFrame that applies buffered stream deltas.
+  const deltaFrameRef = useRef<number | null>(null);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // The composer stays editable while a reply streams (sendMessage refuses a
+  // second send), so focus is not dropped to <body> on every turn.
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   const selectedAccount = useMemo(() => accounts.find((account) => account.id === accountId), [accountId, accounts]);
   const selectedModelBindings = useMemo(
@@ -446,6 +459,42 @@ function ChatPage() {
       // ignore storage errors
     }
   }, []);
+
+  // Clears the open conversation so the next message starts a new chat. Used
+  // when "New chat" navigates from `/chat?conversation=X` to `/chat` (the page
+  // is not remounted, so its state would otherwise survive and the next send
+  // would land in the old conversation) and when the open chat is deleted or
+  // archived from the rail.
+  const resetToNewChat = useCallback(() => {
+    abortRef.current?.abort();
+    setMessages([]);
+    setActiveLeafId(null);
+    setConversationId("");
+    setActiveAgent(null);
+    setUsageByMessage({});
+    setEditingUserId(null);
+    setStatus("");
+  }, []);
+
+  const previousConversationParamRef = useRef<string | null>(conversationParam);
+  useEffect(() => {
+    const previous = previousConversationParamRef.current;
+    previousConversationParamRef.current = conversationParam;
+    if (previous && !conversationParam) resetToNewChat();
+  }, [conversationParam, resetToNewChat]);
+
+  useEffect(() => {
+    const onRemoved = (event: Event) => {
+      const removedId = (event as CustomEvent<{ id?: string }>).detail?.id;
+      if (!removedId || removedId !== conversationId) return;
+      resetToNewChat();
+      if (typeof window !== "undefined" && window.location.search.includes("conversation=")) {
+        window.history.replaceState(null, "", "/chat");
+      }
+    };
+    window.addEventListener(CONVERSATION_REMOVED_EVENT, onRemoved);
+    return () => window.removeEventListener(CONVERSATION_REMOVED_EVENT, onRemoved);
+  }, [conversationId, resetToNewChat]);
 
   // Reload whenever the `?conversation=` query changes, including client-side
   // navigation between two conversations (which does not remount this page).
@@ -809,6 +858,33 @@ function ChatPage() {
       const decoder = new TextDecoder();
       let buffer = "";
 
+      // Providers send roughly one token per event. Applying each one as its own
+      // state update re-rendered and re-parsed the whole transcript per token,
+      // so deltas are buffered and applied at most once per animation frame.
+      // The buffer is flushed before any event that changes which message it
+      // belongs to, and once the stream ends.
+      let pendingDelta = "";
+      const flushDelta = () => {
+        if (deltaFrameRef.current !== null) {
+          cancelAnimationFrame(deltaFrameRef.current);
+          deltaFrameRef.current = null;
+        }
+        if (!pendingDelta) return;
+        const text = pendingDelta;
+        const targetId = assistantId;
+        pendingDelta = "";
+        setMessages((current) => current.map((message) => (message.id === targetId ? { ...message, content: message.content + text } : message)));
+      };
+      const queueDelta = (text: string) => {
+        pendingDelta += text;
+        if (deltaFrameRef.current === null) {
+          deltaFrameRef.current = requestAnimationFrame(() => {
+            deltaFrameRef.current = null;
+            flushDelta();
+          });
+        }
+      };
+
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -825,6 +901,8 @@ function ChatPage() {
             } catch {
               continue;
             }
+
+            if (streamEvent.type !== "text_delta") flushDelta();
 
             if (streamEvent.type === "conversation") {
               conversationEventReceived = true;
@@ -845,9 +923,7 @@ function ChatPage() {
               assistantId = streamEvent.assistantMessageId;
             }
 
-            if (streamEvent.type === "text_delta") {
-              setMessages((current) => current.map((message) => (message.id === assistantId ? { ...message, content: message.content + streamEvent.text } : message)));
-            }
+            if (streamEvent.type === "text_delta") queueDelta(streamEvent.text);
 
             if (streamEvent.type === "message_end") {
               if (streamEvent.usage) {
@@ -872,6 +948,7 @@ function ChatPage() {
         }
       }
 
+      flushDelta();
       if (streamConversationId) await loadTree(streamConversationId).catch(() => undefined);
       await loadConversations().catch(() => undefined);
       setLiveAnnouncement("Assistant response complete.");
@@ -900,8 +977,17 @@ function ChatPage() {
         setStatus(message);
       }
     } finally {
+      if (deltaFrameRef.current !== null) {
+        cancelAnimationFrame(deltaFrameRef.current);
+        deltaFrameRef.current = null;
+      }
       setIsStreaming(false);
       abortRef.current = null;
+      // Return focus to the composer for the next message, unless the user has
+      // deliberately moved it somewhere else meanwhile.
+      if (typeof document !== "undefined" && (document.activeElement === document.body || document.activeElement === composerRef.current)) {
+        composerRef.current?.focus();
+      }
     }
   }
 
@@ -1119,7 +1205,7 @@ function ChatPage() {
         value={input}
         onChange={(event) => setInput(event.target.value)}
         onKeyDown={onTextareaKey}
-        disabled={isStreaming}
+        ref={composerRef}
       />
       <div className="composer__row">
         {!activeAgent && selectedModelBindings.length > 0 ? (
@@ -1241,7 +1327,11 @@ function ChatPage() {
 
       {!loadingAccounts && accounts.length === 0 ? (
         <div className="warning" role="status">
-          No models configured yet. Add one in <Link className="link-button" href="/providers">Models</Link> first.
+          {isAdmin ? (
+            <>No models configured yet. Add a provider account in <Link className="link-button" href="/admin/providers">Admin → Providers</Link> first.</>
+          ) : (
+            <>No models configured yet. Ask an administrator to add a provider account.</>
+          )}
         </div>
       ) : null}
 
@@ -1503,7 +1593,7 @@ function Turn({
       ) : (
         <div className="turn__body">
           {isUser ? (
-            message.content ? renderMarkdown(message.content) : null
+            <UserBody content={message.content} />
           ) : (
             <AssistantBody content={message.content} placeholder={placeholder} />
           )}
@@ -1559,8 +1649,11 @@ function Turn({
  * The artifact fences are stripped from the prose by `buildArtifactMessageView`
  * so raw source is never shown twice.
  */
-function AssistantBody({ content, placeholder }: { content: string; placeholder: boolean }) {
+// Memoised on `content`: while a reply streams only the streaming message's
+// content changes, so every other turn skips re-parsing its markdown.
+const AssistantBody = memo(function AssistantBody({ content, placeholder }: { content: string; placeholder: boolean }) {
   const view = useMemo(() => buildArtifactMessageView(content), [content]);
+  const prose = useMemo(() => (view.prose ? renderMarkdown(view.prose) : null), [view.prose]);
 
   if (!content) {
     return placeholder ? <span className="turn__thinking">…</span> : null;
@@ -1568,7 +1661,7 @@ function AssistantBody({ content, placeholder }: { content: string; placeholder:
 
   return (
     <>
-      {view.prose ? renderMarkdown(view.prose) : null}
+      {prose}
       {view.artifacts.length > 0 ? (
         <div className="artifacts">
           {view.artifacts.map((artifact, index) => (
@@ -1578,7 +1671,11 @@ function AssistantBody({ content, placeholder }: { content: string; placeholder:
       ) : null}
     </>
   );
-}
+});
+
+const UserBody = memo(function UserBody({ content }: { content: string }) {
+  return useMemo(() => (content ? renderMarkdown(content) : null), [content]);
+});
 
 function ArtifactWarnings({ view }: { view: ArtifactViewModel }) {
   if (view.warnings.length === 0) return null;
