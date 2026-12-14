@@ -8,6 +8,8 @@ type ConfirmButtonProps = {
   message: string;
   onConfirm: () => void | Promise<void>;
   className?: string;
+  /** Class for the confirm button; destructive actions keep the default danger style. */
+  confirmClassName?: string;
   disabled?: boolean;
 } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "className" | "disabled" | "onClick">;
 
@@ -21,7 +23,7 @@ type ConfirmButtonProps = {
  * example `menuitem` inside a menu) is carried onto both confirm buttons so
  * arrow-key menu navigation keeps working.
  */
-export function ConfirmButton({ children, confirmLabel = "Confirm", message, onConfirm, className = "button secondary", disabled, ...buttonProps }: ConfirmButtonProps) {
+export function ConfirmButton({ children, confirmLabel = "Confirm", message, onConfirm, className = "button secondary", confirmClassName = "button button--danger", disabled, ...buttonProps }: ConfirmButtonProps) {
   const [confirming, setConfirming] = useState(false);
   const [running, setRunning] = useState(false);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
@@ -60,13 +62,17 @@ export function ConfirmButton({ children, confirmLabel = "Confirm", message, onC
         aria-label={message}
         onKeyDown={(event) => {
           if (event.key === "Escape" && !running) {
+            // preventDefault as well: React's root listener sits on document,
+            // alongside the rail-menu and drawer handlers, so stopPropagation
+            // alone does not stop them closing too. They skip handled events.
+            event.preventDefault();
             event.stopPropagation();
             cancel();
           }
         }}
       >
         <span>{message}</span>
-        <button className="button button--danger" type="button" role={buttonProps.role} disabled={running} onClick={() => void handleConfirm()}>
+        <button className={confirmClassName} type="button" role={buttonProps.role} disabled={running} onClick={() => void handleConfirm()}>
           {running ? "Working..." : confirmLabel}
         </button>
         <button ref={cancelRef} className="button button--ghost" type="button" role={buttonProps.role} disabled={running} onClick={cancel}>

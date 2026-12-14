@@ -826,11 +826,18 @@ export default function AgentsPage() {
       });
       // Creating an agent only seeds a default spec; carry over instructions,
       // model, tools, knowledge and actions so the copy behaves like the source.
+      // If that fails, remove the half-made copy rather than leave an agent
+      // with a default spec behind a success-looking list.
       if (source.draft?.spec) {
-        await request(`/api/agents/${encodeURIComponent(created.agentId)}/draft`, {
-          method: "PATCH",
-          body: JSON.stringify({ name, description: agent.description ?? "", spec: { ...source.draft.spec, name } })
-        });
+        try {
+          await request(`/api/agents/${encodeURIComponent(created.agentId)}/draft`, {
+            method: "PATCH",
+            body: JSON.stringify({ name, description: agent.description ?? "", spec: { ...source.draft.spec, name } })
+          });
+        } catch (copyError) {
+          await request(`/api/agents/${encodeURIComponent(created.agentId)}`, { method: "DELETE" }).catch(() => undefined);
+          throw copyError;
+        }
       }
       await loadAgents();
       toast({ message: `Duplicated ${agent.name}.`, variant: "success" });

@@ -509,7 +509,7 @@ export function KnowledgeManager() {
                   </label>
                   <div className="actions-row">
                     <button className="button" type="submit" disabled={savingKb || !editDraft.name.trim()}>{savingKb ? "Saving..." : "Save base"}</button>
-                    <ConfirmButton message={`Archive ${selectedKb.name}?`} disabled={selectedArchived || savingKb} onConfirm={() => archiveKnowledgeBase(selectedKb)}>Archive</ConfirmButton>
+                    <ConfirmButton message={`Archive ${selectedKb.name}?`} confirmClassName="button" disabled={selectedArchived || savingKb} onConfirm={() => archiveKnowledgeBase(selectedKb)}>Archive</ConfirmButton>
                     <ConfirmButton className="button button--danger" message={`Delete ${selectedKb.name} and its documents?`} confirmLabel="Delete" disabled={savingKb} onConfirm={() => deleteKnowledgeBase(selectedKb)}>Delete</ConfirmButton>
                   </div>
                 </form>

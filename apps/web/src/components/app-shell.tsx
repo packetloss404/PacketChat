@@ -333,7 +333,8 @@ function LeftRail({ onMobileClose, onNavigate }: LeftRailProps) {
       if (!menuRef.current?.contains(event.target as Node)) setMenuFor(null);
     }
     function handleKey(event: KeyboardEvent) {
-      if (event.key === "Escape") {
+      // An inline confirm inside the menu handles its own Escape (cancel).
+      if (event.key === "Escape" && !event.defaultPrevented) {
         setMenuFor(null);
         setEditingId(null);
       }
@@ -629,6 +630,7 @@ function LeftRail({ onMobileClose, onNavigate }: LeftRailProps) {
                                 </button>
                                 <ConfirmButton
                                   className="user-pop__btn"
+                                  role="menuitem"
                                   message="Delete this chat?"
                                   confirmLabel="Delete"
                                   onConfirm={() => deleteConversation(conversation)}

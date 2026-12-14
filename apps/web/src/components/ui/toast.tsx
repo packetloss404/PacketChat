@@ -50,11 +50,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      {/* Status nodes inserted into a non-live container are often not
-          announced; the region itself is polite, errors still use role=alert. */}
+      {/* The region is the polite live region (status nodes inserted into a
+          non-live container are often not announced), so ordinary toasts carry
+          no role of their own; errors keep role=alert to interrupt. */}
       <div className="toast-region" role="region" aria-label="Notifications" aria-live="polite">
         {toasts.map((toast) => (
-          <div className={`toast toast--${toast.variant}`} role={toast.variant === "error" ? "alert" : "status"} key={toast.id}>
+          <div className={`toast toast--${toast.variant}`} role={toast.variant === "error" ? "alert" : undefined} key={toast.id}>
             <div>
               {toast.title ? <strong>{toast.title}</strong> : null}
               <p>{toast.message}</p>
