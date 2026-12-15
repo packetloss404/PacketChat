@@ -1703,7 +1703,8 @@ const AssistantBody = memo(function AssistantBody({ content, placeholder }: { co
 });
 
 const UserBody = memo(function UserBody({ content }: { content: string }) {
-  return useMemo(() => (content ? renderMarkdown(content) : null), [content]);
+  // The reader wrote this turn, so its images load without a click.
+  return useMemo(() => (content ? renderMarkdown(content, { remoteImages: "show" }) : null), [content]);
 });
 
 function ArtifactWarnings({ view }: { view: ArtifactViewModel }) {

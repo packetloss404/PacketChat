@@ -8,11 +8,11 @@ const { version } = JSON.parse(readFileSync(new URL("./package.json", import.met
 // (stricter) set in src/lib/http.ts, so they are excluded here to avoid sending
 // two values for the same header.
 //
-// The CSP deliberately does not restrict scripts or styles: Next injects inline
-// bootstrap scripts and app/layout.tsx has a pre-hydration theme script, so a
-// script-src policy needs per-request nonces (tracked in BACKLOG.md). What it
-// does set has no such dependency: no framing by other origins (clickjacking on
-// approve/delete/share), no <base> or <object> injection, forms post only here.
+// The CSP here is the baseline for responses middleware does not see (static
+// files under /_next and public/): no framing by other origins, no <base> or
+// <object> injection, forms post only here. Pages get a stricter policy from
+// middleware, which adds a per-request script nonce (src/lib/csp.ts); Next
+// applies config headers first and middleware's value replaces this one.
 const pageSecurityHeaders = [
   { key: "Content-Security-Policy", value: "frame-ancestors 'self'; base-uri 'self'; object-src 'none'; form-action 'self'" },
   { key: "X-Frame-Options", value: "SAMEORIGIN" },

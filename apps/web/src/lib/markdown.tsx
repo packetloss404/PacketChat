@@ -2,7 +2,57 @@
 
 import { Fragment, useState, type ReactNode } from "react";
 
-function renderInline(text: string): ReactNode[] {
+export type MarkdownOptions = {
+  /**
+   * How to treat `![alt](https://…)` images. Model output can be steered by
+   * injected content (a file, a web page, a tool result) into writing an image
+   * whose URL carries conversation data; the browser would send it the moment
+   * the image rendered. "click-to-load", the default, renders a placeholder and
+   * fetches nothing until the reader asks. "show" renders the image at once and
+   * is for text the reader wrote themselves.
+   */
+  remoteImages?: "show" | "click-to-load";
+};
+
+export type ImageDecision = "show" | "click-to-load" | "alt-text";
+
+/** What the renderer does with an image source. Exported for tests. */
+export function decideImage(src: string, options: MarkdownOptions = {}): ImageDecision {
+  // Only http(s) images are rendered; anything else falls back to alt text.
+  if (!/^https?:\/\//i.test(src)) return "alt-text";
+  return options.remoteImages === "show" ? "show" : "click-to-load";
+}
+
+function imageHost(src: string): string {
+  try {
+    return new URL(src).host;
+  } catch {
+    return src;
+  }
+}
+
+function RemoteImage({ src, alt }: { src: string; alt: string }) {
+  const [loaded, setLoaded] = useState(false);
+  if (loaded) {
+    return <img className="md-img" src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" />;
+  }
+  const host = imageHost(src);
+  return (
+    <button
+      type="button"
+      className="md-img-gate"
+      title={src}
+      aria-label={`Load image from ${host}${alt ? `: ${alt}` : ""}`}
+      onClick={() => setLoaded(true)}
+    >
+      <span className="md-img-gate__label">Load image</span>
+      {alt ? <span className="md-img-gate__alt">{alt}</span> : null}
+      <span className="md-img-gate__host">{host}</span>
+    </button>
+  );
+}
+
+function renderInline(text: string, options: MarkdownOptions): ReactNode[] {
   const nodes: ReactNode[] = [];
   const pattern = /(!\[[^\]]*\]\([^)]+\)|`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\)|\*[^*]+\*)/g;
   let last = 0;
@@ -17,9 +67,11 @@ function renderInline(text: string): ReactNode[] {
       const image = token.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
       const alt = image?.[1] ?? "";
       const src = image?.[2] ?? "";
-      // Only http(s) images are rendered; anything else falls back to alt text.
-      if (/^https?:\/\//i.test(src)) {
+      const decision = decideImage(src, options);
+      if (decision === "show") {
         nodes.push(<img key={key++} className="md-img" src={src} alt={alt} loading="lazy" />);
+      } else if (decision === "click-to-load") {
+        nodes.push(<RemoteImage key={key++} src={src} alt={alt} />);
       } else {
         nodes.push(<span key={key++}>{alt}</span>);
       }
@@ -111,7 +163,7 @@ function startsBlock(lines: string[], index: number): boolean {
   );
 }
 
-function renderList(lines: string[], startIndex: number, ordered: boolean): { node: ReactNode; nextIndex: number } {
+function renderList(lines: string[], startIndex: number, ordered: boolean, options: MarkdownOptions): { node: ReactNode; nextIndex: number } {
   const marker = ordered ? /^(\s*)\d+[.)]\s+(.*)$/ : /^(\s*)[-*+]\s+(.*)$/;
   const first = lines[startIndex].match(marker);
   const baseIndent = first ? first[1].length : 0;
@@ -138,10 +190,10 @@ function renderList(lines: string[], startIndex: number, ordered: boolean): { no
       index += 1;
     }
 
-    const content: ReactNode[] = [renderInline(text)];
+    const content: ReactNode[] = [renderInline(text, options)];
     if (nested.length) {
       const dedented = nested.map((line) => line.slice(Math.min(line.length, baseIndent + 2)));
-      content.push(<Fragment key="nested">{renderBlocks(dedented)}</Fragment>);
+      content.push(<Fragment key="nested">{renderBlocks(dedented, options)}</Fragment>);
     }
     items.push(<li key={items.length}>{content}</li>);
   }
@@ -150,7 +202,7 @@ function renderList(lines: string[], startIndex: number, ordered: boolean): { no
   return { node, nextIndex: index };
 }
 
-function renderBlocks(lines: string[]): ReactNode[] {
+function renderBlocks(lines: string[], options: MarkdownOptions): ReactNode[] {
   const blocks: ReactNode[] = [];
   let index = 0;
   let key = 0;
@@ -195,7 +247,7 @@ function renderBlocks(lines: string[]): ReactNode[] {
       }
       blocks.push(
         <blockquote key={key++} className="md-quote">
-          {renderBlocks(quoted)}
+          {renderBlocks(quoted, options)}
         </blockquote>
       );
       continue;
@@ -223,7 +275,7 @@ function renderBlocks(lines: string[]): ReactNode[] {
             <thead>
               <tr>
                 {headers.map((cell, cellIndex) => (
-                  <th key={cellIndex} style={{ textAlign: alignments[cellIndex] }}>{renderInline(cell)}</th>
+                  <th key={cellIndex} style={{ textAlign: alignments[cellIndex] }}>{renderInline(cell, options)}</th>
                 ))}
               </tr>
             </thead>
@@ -231,7 +283,7 @@ function renderBlocks(lines: string[]): ReactNode[] {
               {rows.map((row, rowIndex) => (
                 <tr key={rowIndex}>
                   {headers.map((_, cellIndex) => (
-                    <td key={cellIndex} style={{ textAlign: alignments[cellIndex] }}>{renderInline(row[cellIndex] ?? "")}</td>
+                    <td key={cellIndex} style={{ textAlign: alignments[cellIndex] }}>{renderInline(row[cellIndex] ?? "", options)}</td>
                   ))}
                 </tr>
               ))}
@@ -247,20 +299,20 @@ function renderBlocks(lines: string[]): ReactNode[] {
       const level = heading[1].length;
       const content = heading[2];
       const Tag = (`h${level}`) as "h1" | "h2" | "h3" | "h4";
-      blocks.push(<Tag key={key++}>{renderInline(content)}</Tag>);
+      blocks.push(<Tag key={key++}>{renderInline(content, options)}</Tag>);
       index += 1;
       continue;
     }
 
     if (/^\s*[-*+]\s+/.test(line)) {
-      const { node, nextIndex } = renderList(lines, index, false);
+      const { node, nextIndex } = renderList(lines, index, false, options);
       blocks.push(<Fragment key={key++}>{node}</Fragment>);
       index = nextIndex;
       continue;
     }
 
     if (/^\s*\d+[.)]\s+/.test(line)) {
-      const { node, nextIndex } = renderList(lines, index, true);
+      const { node, nextIndex } = renderList(lines, index, true, options);
       blocks.push(<Fragment key={key++}>{node}</Fragment>);
       index = nextIndex;
       continue;
@@ -277,12 +329,17 @@ function renderBlocks(lines: string[]): ReactNode[] {
       paraLines.push(lines[index]);
       index += 1;
     }
-    blocks.push(<p key={key++}>{renderInline(paraLines.join(" "))}</p>);
+    blocks.push(<p key={key++}>{renderInline(paraLines.join(" "), options)}</p>);
   }
 
   return blocks;
 }
 
-export function renderMarkdown(body: string): ReactNode[] {
-  return renderBlocks(body.replace(/\r\n/g, "\n").split("\n"));
+/**
+ * Renders Markdown to React nodes. Remote images are click-to-load unless the
+ * caller passes `remoteImages: "show"`, which only text the reader wrote should
+ * get.
+ */
+export function renderMarkdown(body: string, options: MarkdownOptions = {}): ReactNode[] {
+  return renderBlocks(body.replace(/\r\n/g, "\n").split("\n"), options);
 }

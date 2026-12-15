@@ -111,6 +111,12 @@ repaired rows written before 0.2.0 that had been stored as JSON strings.
 See `SECURITY.md`. In short: server-side authorization on every route,
 encrypted credentials, connect-time SSRF checks for user-supplied URLs, rate
 limits keyed by user or trusted client IP, and page and API security headers.
+Pages get a Content-Security-Policy whose `script-src` allows only scripts
+carrying a per-request nonce; `src/middleware.ts` issues it (`src/lib/csp.ts`),
+Next applies it to its own scripts, and the root layout reads it from the
+`x-nonce` request header for the theme script. Remote images in model output
+are click-to-load (`src/lib/markdown.tsx`), so injected content cannot use an
+image URL to send conversation data out.
 
 ## Decisions and trade-offs
 
