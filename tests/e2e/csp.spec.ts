@@ -1,4 +1,25 @@
-import { anonymous, expect, expectClean, test, watchPage } from "./support";
+import type { Page } from "@playwright/test";
+import { anonymous, baseURL, expect, expectClean, test, watchPage } from "./support";
+
+/**
+ * API routes want a bearer access token, not just the refresh cookie. Refresh
+ * the way the client does (CSRF header from the cookie) and return auth
+ * headers. page.request shares the context's cookie jar, so the rotated refresh
+ * cookie is kept and the next page load still has a valid session.
+ */
+const CSRF_COOKIE = "packetchat_csrf";
+
+async function apiHeaders(page: Page): Promise<Record<string, string>> {
+  const cookies = await page.context().cookies(baseURL);
+  const csrf = cookies.find((cookie) => cookie.name === CSRF_COOKIE)?.value;
+  const refreshed = await page.request.post("/api/auth/refresh", {
+    data: {},
+    headers: { Origin: baseURL, ...(csrf ? { "X-CSRF-Token": decodeURIComponent(csrf) } : {}) }
+  });
+  expect(refreshed.ok(), `refresh: ${refreshed.status()}`).toBe(true);
+  const { accessToken } = (await refreshed.json()) as { accessToken: string };
+  return { Authorization: `Bearer ${accessToken}`, Origin: baseURL, ...(csrf ? { "X-CSRF-Token": decodeURIComponent(csrf) } : {}) };
+}
 
 function nonceOf(policy: string | undefined): string {
   const match = policy?.match(/script-src [^;]*'nonce-([^']+)'/);
@@ -38,19 +59,20 @@ test("each page response gets a fresh nonce", async ({ page }) => {
 });
 
 test("API responses keep their own headers and carry no page policy", async ({ page }) => {
-  const response = await page.request.get("/api/projects");
+  const response = await page.request.get("/api/projects", { headers: await apiHeaders(page) });
   expect(response.status()).toBe(200);
   expect(response.headers()["content-security-policy"]).toBeUndefined();
   expect(response.headers()["x-frame-options"]).toBe("DENY");
 });
 
 test("a shared conversation renders for a signed-out visitor under the page policy", async ({ page, browser }) => {
-  const created = await page.request.post("/api/conversations", { data: { title: "CSP share check" } });
+  const headers = await apiHeaders(page);
+  const created = await page.request.post("/api/conversations", { data: { title: "CSP share check" }, headers });
   expect(created.status()).toBe(201);
   const { conversation } = (await created.json()) as { conversation: { id: string } };
 
   try {
-    const shared = await page.request.post(`/api/conversations/${conversation.id}/share`);
+    const shared = await page.request.post(`/api/conversations/${conversation.id}/share`, { headers });
     expect(shared.ok()).toBe(true);
     const { share } = (await shared.json()) as { share: { token: string } };
 
@@ -67,7 +89,7 @@ test("a shared conversation renders for a signed-out visitor under the page poli
       await context.close();
     }
   } finally {
-    await page.request.delete(`/api/conversations/${conversation.id}`);
+    await page.request.delete(`/api/conversations/${conversation.id}`, { headers });
   }
 });
 
