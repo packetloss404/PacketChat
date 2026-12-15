@@ -14,18 +14,29 @@ None known for 0.2.0.
 
 ### Security and reliability
 
-- **Script CSP with nonces** (P2, open). Pages send `frame-ancestors`,
-  `object-src` and `base-uri` but no `script-src`, because Next.js inlines
-  bootstrap scripts and `app/layout.tsx` has a pre-hydration theme script.
-  *Accept:* middleware issues a per-request nonce, both scripts carry it, a
-  `script-src 'self' 'nonce-…'` policy ships, and `npm run test:e2e` passes
-  with no CSP violations. *Refs:* `apps/web/next.config.mjs`,
+- **Script CSP with nonces** (P2, done, Unreleased). Middleware issues a
+  per-request nonce and sends `script-src 'self' 'nonce-…' 'strict-dynamic'`
+  with `style-src 'self' 'unsafe-inline'` on pages; Next's scripts and the
+  layout's theme script carry the nonce, every page renders per request, and
+  `tests/e2e/csp.spec.ts` checks the header, the nonces and the share page.
+  *Refs:* `apps/web/src/lib/csp.ts`, `apps/web/src/middleware.ts`,
   `apps/web/src/app/layout.tsx`.
-- **Markdown images can exfiltrate context** (P2, open). Assistant Markdown
-  renders any `https://` image, so injected content can make the browser
-  request a URL carrying conversation data. *Accept:* remote images in model
-  output are click-to-load (or proxied), and user-authored images are
-  unchanged. *Refs:* `apps/web/src/lib/markdown.tsx`.
+- **Markdown images can exfiltrate context** (P2, done, Unreleased). Remote
+  images in model output (and in assistant turns on share pages) render as a
+  click-to-load placeholder; the reader's own messages are unchanged.
+  *Refs:* `apps/web/src/lib/markdown.tsx` (`remoteImages` option).
+- **Tighten the rest of the page CSP** (P3, open). The page policy restricts
+  scripts, styles, framing, `<base>`, `<object>` and forms, but sets no
+  `default-src`, so `img-src`, `connect-src`, `font-src` and `media-src` are
+  open. *Accept:* a `default-src 'self'` policy with explicit `img-src` (the
+  click-to-load images need `https:`), `connect-src`, `media-src` and
+  `worker-src` that the browser suite passes under, including uploads,
+  dictation and artifact previews. *Refs:* `apps/web/src/lib/csp.ts`.
+- **Optional image proxy for model output** (P3, open). Click-to-load stops
+  silent exfiltration but a click still reveals the URL to its host. A
+  server-side proxy through `publicOnlyFetch` that strips query strings, or an
+  admin setting to block remote images entirely, would close that.
+  *Refs:* `apps/web/src/lib/markdown.tsx`.
 - **Concurrent refresh from two tabs signs the user out** (P2, open). Refresh
   rotation treats a near-simultaneous second use as reuse and revokes the
   family. *Accept:* a short grace window (for example 10s) returns the
@@ -126,7 +137,8 @@ scheduled for the next cycle.
 
 ### Next development cycle (suggested)
 
-1. Script CSP with nonces, plus click-to-load remote images.
+1. ~~Script CSP with nonces, plus click-to-load remote images.~~ Done
+   (Unreleased).
 2. Worker stuck-run sweep and the refresh grace window.
 3. Knowledge search prefilter, and conversation list pagination.
 4. Web image slimming via standalone output.

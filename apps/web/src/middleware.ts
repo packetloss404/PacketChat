@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hasMalformedPathId } from "./lib/api-path-ids";
+import { buildPageCsp, createNonce, NONCE_HEADER } from "./lib/csp";
 
 const refreshCookieName = "packetchat_refresh";
 
@@ -22,7 +23,7 @@ export function middleware(request: NextRequest) {
   if (pathname.startsWith("/api/")) return apiBodyLimit(request, pathname);
 
   if (isPublicPage(pathname) || request.cookies.has(refreshCookieName)) {
-    return NextResponse.next();
+    return pageWithCsp(request);
   }
 
   const loginUrl = request.nextUrl.clone();
@@ -31,6 +32,23 @@ export function middleware(request: NextRequest) {
   loginUrl.searchParams.set("next", `${pathname}${search}`);
 
   return NextResponse.redirect(loginUrl);
+}
+
+/**
+ * Lets a page request through with a per-request script nonce. The policy goes
+ * on the request too: Next reads the nonce from the request's
+ * Content-Security-Policy header for its own scripts, and the root layout reads
+ * x-nonce for the theme script. See lib/csp.ts.
+ */
+function pageWithCsp(request: NextRequest) {
+  const nonce = createNonce();
+  const csp = buildPageCsp(nonce, { dev: process.env.NODE_ENV === "development" });
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set(NONCE_HEADER, nonce);
+  requestHeaders.set("Content-Security-Policy", csp);
+  const response = NextResponse.next({ request: { headers: requestHeaders } });
+  response.headers.set("Content-Security-Policy", csp);
+  return response;
 }
 
 function apiBodyLimit(request: NextRequest, pathname: string) {

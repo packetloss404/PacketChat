@@ -4,6 +4,15 @@ All notable PacketChat changes are tracked here.
 
 ## Unreleased
 
+### Security
+
+- **Pages now send a script Content-Security-Policy with a per-request nonce.** Middleware generates a nonce for every page request and sends `script-src 'self' 'nonce-…' 'strict-dynamic'` and `style-src 'self' 'unsafe-inline'` alongside the existing `frame-ancestors`, `base-uri`, `object-src` and `form-action` directives. Next.js puts the nonce on its own scripts, and the root layout puts it on the pre-hydration theme script, so an injected `<script>` or inline event handler no longer runs. API responses are unchanged. Every page now renders per request (the nonce cannot be baked into a prerendered page); the pages were already client-rendered behind a session check, so there is no visible change. Development (`next dev`) adds `'unsafe-eval'` for React's dev build; production never does.
+- **Remote images in model output are click-to-load.** An `![…](https://…)` image in an assistant, tool or system message, in a Markdown artifact, or in an assistant turn on a share page renders as a "Load image" placeholder showing the host; nothing is fetched until the reader clicks it, and the loaded image sends no referrer. Injected content (a file, a web page, a tool result) can no longer make the browser request a URL carrying conversation data just by getting the model to write an image. Images in the reader's own messages render as before.
+
+### Operational notes
+
+- A reverse proxy that sets its own `Content-Security-Policy` on PacketChat pages will now conflict with the policy the app sends (browsers enforce both). Remove the proxy's policy, or make sure it allows the app's nonced scripts.
+
 ## 0.2.0 - 2026-12-14
 
 The first tagged release. It contains every change since 0.1.0 (the LibreChat-parity program, queue-durable agents, PacketAgent integration, provider expansion and the browser test suite, listed below) and a modernization pass that fixed a data-integrity defect affecting most stored JSON.

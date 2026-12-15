@@ -70,9 +70,22 @@ const IGNORABLE_CONSOLE = [
   /Failed to load resource: the server responded with a status of 40[134]/i
 ];
 
-/** Records console errors, uncaught page errors, and same-origin 5xx responses. */
+/**
+ * Records console errors, uncaught page errors, and same-origin 5xx responses.
+ * Content-Security-Policy violations are reported as console errors too, so a
+ * script or style the page policy blocks fails expectClean.
+ */
 export function watchPage(page: Page): PageProblems {
   const problems: PageProblems = { consoleErrors: [], pageErrors: [], serverErrors: [] };
+
+  // Chromium already logs most violations, but not every kind; the event covers
+  // all of them. Playwright sends commands in order, so the script is in place
+  // before the caller's next navigation.
+  void page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (event) => {
+      console.error(`CSP violation: ${event.violatedDirective} blocked ${event.blockedURI || "inline"}`);
+    });
+  });
 
   page.on("console", (message) => {
     if (message.type() !== "error") return;

@@ -116,7 +116,8 @@ export function ShareView({ token }: { token: string }) {
                 ) : null}
               </div>
               <div className="turn__body">
-                {message.content ? renderMarkdown(message.content) : null}
+                {/* Only the sharer's own turns load images without a click. */}
+                {message.content ? renderMarkdown(message.content, { remoteImages: isUser ? "show" : "click-to-load" }) : null}
               </div>
             </div>
           );
