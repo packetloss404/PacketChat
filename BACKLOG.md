@@ -1,6 +1,6 @@
 # Backlog
 
-## Status at 0.2.0 (2026-12-14)
+## Status at 0.2.1 (2026-12-15)
 
 This section is the current plan. It reconciles the history further down: items
 finished in the 0.2.0 modernization pass are marked done there, and everything
@@ -10,18 +10,18 @@ references.
 
 ### Release blockers
 
-None known for 0.2.0.
+None known for 0.2.1.
 
 ### Security and reliability
 
-- **Script CSP with nonces** (P2, done, Unreleased). Middleware issues a
+- **Script CSP with nonces** (P2, done in 0.2.1). Middleware issues a
   per-request nonce and sends `script-src 'self' 'nonce-…' 'strict-dynamic'`
   with `style-src 'self' 'unsafe-inline'` on pages; Next's scripts and the
   layout's theme script carry the nonce, every page renders per request, and
   `tests/e2e/csp.spec.ts` checks the header, the nonces and the share page.
   *Refs:* `apps/web/src/lib/csp.ts`, `apps/web/src/middleware.ts`,
   `apps/web/src/app/layout.tsx`.
-- **Markdown images can exfiltrate context** (P2, done, Unreleased). Remote
+- **Markdown images can exfiltrate context** (P2, done in 0.2.1). Remote
   images in model output (and in assistant turns on share pages) render as a
   click-to-load placeholder; the reader's own messages are unchanged.
   *Refs:* `apps/web/src/lib/markdown.tsx` (`remoteImages` option).
