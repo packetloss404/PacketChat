@@ -9,7 +9,7 @@ Docker Compose, adds model provider keys once, and invites users. Each user
 gets private chats, projects, prompts, knowledge bases and agents. Usage, audit
 and operations views stay with the admin.
 
-**Status:** 0.2.0, pre-1.0. It is built and tested as a private, single-instance
+**Status:** 0.2.1, pre-1.0. It is built and tested as a private, single-instance
 deployment, not a multi-tenant service. See [CHANGELOG.md](CHANGELOG.md) for
 release notes and upgrade steps, and [BACKLOG.md](BACKLOG.md) for what is next.
 
